@@ -307,7 +307,7 @@ class DiabetesService:
         #### Feedback to UI
         if graph_uri and self._graph_topic:
             ### Update MONITORING field
-            graphDisplayEvent = Event.for_payload(DisplayEvent(graph_uri,"Monitoring"), source=event)
+            graphDisplayEvent = Event.for_payload(DisplayEvent(graph_uri,"Graph"), source=event)
             self._event_bus.publish(self._graph_topic, graphDisplayEvent)
 
             ### Update status field
