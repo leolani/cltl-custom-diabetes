@@ -1,0 +1,76 @@
+{
+  "_comment": "Utterances that went wrong with a local model in real sessions on 2026-11-05, with what a correct result must contain. Run with eval/run_llm_cases.py. The conversation date is a Thursday, so 'on Monday' is 2026-11-02 and 'yesterday' 2026-11-04.",
+  "human": "Jan",
+  "date": "2026,Nov,05",
+  "known_humans": ["Jan", "Mehmet", "Piek"],
+  "extraction": [
+    {
+      "name": "negated and hedged medication, with its object",
+      "turns": ["I think I didn't take any insulin lately."],
+      "expect": [{"type": ["take_medicine"], "factuality": "deny", "certainty": "uncertain", "mentions": "insulin"}]
+    },
+    {
+      "name": "skipped medication on a weekday",
+      "turns": ["I skipped my metformin on Monday because I forgot."],
+      "expect": [{"type": ["take_medicine"], "factuality": "deny", "mentions": "metformin", "date": "2026-11-02"}]
+    },
+    {
+      "name": "drinks after medication stay a separate activity",
+      "turns": ["I think I didn't take any insulin lately.", "I drink tea, water and sometimes beer."],
+      "expect": [{"type": ["take_drink"], "factuality": "confirm", "mentions": "tea", "new_activity": true}]
+    },
+    {
+      "name": "eating after hunger stays a separate activity",
+      "turns": ["I'm all hungry.", "I eat every day three times."],
+      "expect": [{"type": ["take_food", "diet"], "factuality": "confirm", "new_activity": true}]
+    },
+    {
+      "name": "food and a condition in one sentence, yesterday",
+      "turns": ["Yesterday I had pasta for dinner and afterwards I felt really tired."],
+      "expect": [{"type": ["take_food"], "mentions": "pasta", "date": "2026-11-04"},
+                 {"type": ["physical_condition", "symptom", "mental_condition"], "mentions": "tired"}]
+    },
+    {
+      "name": "measurement with its value",
+      "turns": ["My blood sugar was 8.2 before breakfast this morning."],
+      "expect": [{"type": ["measurement"], "mentions": "8.2", "date": "2026-11-05"}]
+    },
+    {
+      "name": "never",
+      "turns": ["I never drink alcohol."],
+      "expect": [{"type": ["take_drink"], "factuality": "deny", "mentions": "alcohol"}]
+    },
+    {
+      "name": "a plan for tomorrow",
+      "turns": ["I might go for a walk tomorrow."],
+      "expect": [{"type": ["exercise"], "factuality": "expect", "date": "2026-11-06"}]
+    },
+    {
+      "name": "ongoing symptom",
+      "turns": ["I still have a headache."],
+      "expect": [{"type": ["symptom", "physical_condition"], "factuality": "confirm", "mentions": "headache"}]
+    }
+  ],
+  "recap": [
+    {"utterance": "At lunch, 1pm", "expect": false},
+    {"utterance": "a few days", "expect": false},
+    {"utterance": "I talked to my doctor yesterday", "expect": false},
+    {"utterance": "what did we discuss?", "expect": true},
+    {"utterance": "can you remind me what we've covered so far?", "expect": true}
+  ],
+  "planner": [
+    {"utterance": "Summarise my life", "expect": "life"},
+    {"utterance": "How have I been doing overall?", "expect": "life"},
+    {"utterance": "What did I drink last week?", "expect": "specific"},
+    {"utterance": "When did I last go cycling?", "expect": "specific"},
+    {"utterance": "an apple", "expect": "none"},
+    {"utterance": "Is pasta bad for me?", "expect": "none"}
+  ],
+  "name": [
+    {"utterance": "it's mehmet", "expect": "Mehmet"},
+    {"utterance": "Mehmet.", "expect": "Mehmet"},
+    {"utterance": "My name is Sanne", "expect": "Sanne"},
+    {"utterance": "hello there", "expect": null},
+    {"utterance": "yes", "expect": null}
+  ]
+}
