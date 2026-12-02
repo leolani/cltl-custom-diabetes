@@ -1,3 +1,4 @@
+#!/usr/bin/env python
 """Run the SRL extraction on a list of turns and print the capsules that would be pushed to the
 eKG, without writing anything to the knowledge graph.
 
