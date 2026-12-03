@@ -15,7 +15,6 @@ any of that.
 """
 
 import json
-import os
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -26,6 +25,12 @@ from openai import OpenAI
 from cltl.kg_chat import llm_backend
 
 DEFAULT_MODEL = "gpt-5.1"
+
+# This variable is used to set a custom date for the conversation.
+# Leaving it empty to set the date with datetime.now() instead.
+# It can be set directly or via the config file
+# Format: "YYYY-MM-DD"
+CURRENT_DATE = ""
 
 # Default per-request timeout (seconds) for every OpenAI call this module -- or its KG
 # dependencies (LLM_EventExtraction, LLMTripleReplier) -- make. The SDK's own default has no
@@ -127,12 +132,21 @@ def _call_openai(source: str, fn, *args, **kwargs):
     except openai.APITimeoutError as exc:
         raise ChatTimeoutError(source) from exc
 
+def now() -> datetime:
+    """The current date and time, as the chat sees it.
 
-def _today() -> str:
-    """Default date in the same 'YYYY,Mon,DD' style used by the example chats
-    (e.g. '2013,Jan,31')."""
-    return datetime.now().strftime("%Y,%b,%d")
-
+    By default, it returns datetime.now().
+    If the CURRENT_DATE is set, it returns that date with the real time of day,
+    so conversations can be simulated on another day.
+    """
+    if CURRENT_DATE:
+        try:
+            current_date = datetime.strptime(CURRENT_DATE, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError(f"current_date must be in YYYY-MM-DD format, got '{CURRENT_DATE}'")
+        return datetime.combine(current_date.date(), datetime.now().time())
+    else:
+        return datetime.now()
 
 def default_system_prompt(human: str) -> str:
     """System prompt for the agent side: a lifestyle coach talking with `human`, a diabetes
@@ -183,14 +197,14 @@ class ChatSession:
         chat         -- chat identifier (int or str), shared by every turn in this conversation.
         human        -- the human speaker's name, used both as metadata and as the 'speaker'
                          value on their turns.
-        date         -- date the chat took place (defaults to today, '%Y,%b,%d').
+        date         -- date the chat took place (defaults to chat_sessions.now(), '%Y,%b,%d').
         agent_fn     -- callable(messages) -> str that produces the agent's reply given the
                          running OpenAI-style message list. Defaults to openai_agent().
         system_prompt-- system prompt steering the agent; defaults to default_system_prompt(human).
         """
         self.chat = chat
         self.human = human
-        self.date = date or _today()
+        self.date = date or now().strftime("%Y,%b,%d")
         self.agent_fn = agent_fn or openai_agent()
         self.system_prompt = system_prompt or default_system_prompt(human)
         self._messages = [{"role": "system", "content": self.system_prompt}]

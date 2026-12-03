@@ -24,8 +24,8 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 from cltl.kg_chat import catch_up_from_kg as catch_up
-from cltl.kg_chat.chat_sessions import (DEFAULT_MODEL, KgIntentChatSession, _today,
-                                        openai_agent)
+from cltl.kg_chat.chat_sessions import (DEFAULT_MODEL, KgIntentChatSession,
+                                        openai_agent, now)
 
 logger = logging.getLogger(__name__)
 
@@ -43,11 +43,11 @@ class NameFirstCatchUpSession:
         self.chat = chat
         self.intents_dir = intents_dir
         self.log_dir = log_dir
-        self.current_date = current_date or datetime.now()
+        self.current_date = current_date or now()
         self.fallback_gap_days = fallback_gap_days
         self.model = model
         self.answer_questions = answer_questions
-        self.date = _today()
+        self.date = self.current_date.strftime("%Y,%b,%d")
         self.human = UNKNOWN_HUMAN
 
         # Set by _start(), once the name is known.

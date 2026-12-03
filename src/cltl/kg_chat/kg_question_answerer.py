@@ -29,10 +29,9 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Callable, Dict, List, Optional
 
-from cltl.kg_chat import llm_backend
+from cltl.kg_chat import llm_backend, chat_sessions
 from cltl.kg_chat.chat_sessions import DEFAULT_MODEL, _call_openai, _openai_client
 
 logger = logging.getLogger(__name__)
@@ -324,7 +323,7 @@ class KgQuestionAnswerer:
         if not looks_like_question(utterance):
             return None
 
-        today = datetime.now()
+        today = chat_sessions.now()
         system = (
             f"You route messages in a chat between a lifestyle coach and {self.human}, a person "
             "with Type 2 diabetes. Everything they told the coach in earlier conversations "
@@ -490,7 +489,7 @@ class KgQuestionAnswerer:
     # ------------------------------------------------------------------ #
 
     def answer(self, plan: QueryPlan, facts: List[Fact], messages: Optional[List[Dict]] = None) -> str:
-        today = datetime.now()
+        today = chat_sessions.now()
         facts_text = "\n".join(f.describe() for f in facts) if facts else "(no matching records)"
         system = (
             f"You are a lifestyle coach chatting with {self.human}, a person with Type 2 "
@@ -524,7 +523,7 @@ class KgQuestionAnswerer:
         """A short summary (at most LIFE_SUMMARY_WORDS) of the human's timeline -- the same
         entries the GUI's timeline shows -- condensed per activity type to how often it came up,
         over which period, and its most recent labels."""
-        today = datetime.now()
+        today = chat_sessions.now()
         overview = _timeline_overview(entries) or "(nothing on record yet)"
         system = (
             f"You are a lifestyle coach chatting with {self.human}, a person with Type 2 "

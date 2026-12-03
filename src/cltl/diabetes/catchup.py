@@ -63,7 +63,7 @@ class CatchUpConversation(Conversation):
         self._place_question = None
         self._place_decision = place.PlaceDecision(place.KNOWN)
 
-        self.current_date = datetime.now()
+        self.current_date = chat_sessions.now()
         fallback_date = self.current_date - timedelta(days=fallback_gap_days)
         self.last_conversation_date = catch_up.find_last_conversation_date(
             human, ltm, self.current_date, fallback_date)

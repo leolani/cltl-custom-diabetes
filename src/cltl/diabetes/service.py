@@ -25,6 +25,7 @@ from cltl.combot.infra.topic_worker import TopicWorker
 from emissor.representation.scenario import TextSignal
 
 from cltl.diabetes.api import Conversation, ConversationFactory
+from cltl.kg_chat import chat_sessions
 
 logger = logging.getLogger(__name__)
 
@@ -409,7 +410,7 @@ class DiabetesService:
                                                  plot_patient_timeline)
 
         entries = fetch_timeline_entries(self._ltm, human)
-        fig = plot_patient_timeline(entries, human, current_date=datetime.now(), days=TIMELINE_DAYS,
+        fig = plot_patient_timeline(entries, human, current_date=chat_sessions.now(), days=TIMELINE_DAYS,
                                     last_conversation_date=getattr(conversation, "last_conversation_date",
                                                                    None))
         try:
@@ -438,7 +439,7 @@ class DiabetesService:
 
         page = (TIMELINE_PAGE
                 .replace("{title}", html.escape(f"Timeline of {human}"))
-                .replace("{subtitle}", html.escape(f"{datetime.now().strftime('%a %d %b %Y %H:%M')}, "
+                .replace("{subtitle}", html.escape(f"{chat_sessions.now().strftime('%a %d %b %Y %H:%M')}, "
                                                    f"{len(entries)} entries in the knowledge graph. "
                                                    f"Point at an event for its details, click to keep them."))
                 .replace("{png}", base64.b64encode(image.getvalue()).decode("ascii"))
@@ -493,8 +494,11 @@ class DiabetesService:
         # A location that is not a record (e.g. "Piek's office") is the place itself.
         place = location if isinstance(location, str) else _field(location, "place")
 
+        context_date = (chat_sessions.now().date() if chat_sessions.CURRENT_DATE else
+                        (datetime.fromtimestamp(start / 1000).date() if start else date.today()))
+
         return {"context_id": scenario_id,
-                "date": datetime.fromtimestamp(start / 1000).date() if start else date.today(),
+                "date": context_date,
                 "place": place or "",
                 "place_id": _field(context, "location_id"),
                 "country": _field(location, "country") or "Unknown",

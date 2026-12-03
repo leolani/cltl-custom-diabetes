@@ -8,7 +8,7 @@ from cltl.diabetes import place
 from cltl.diabetes.api import ConversationFactory
 from cltl.diabetes.catchup import CatchUpConversationFactory, connect_ltm
 from cltl.diabetes.service import DiabetesService
-from cltl.kg_chat import llm_backend
+from cltl.kg_chat import llm_backend, chat_sessions
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,8 @@ class DiabetesContainer(InfraContainer):
         kg_address = _kg_address(config)
         logger.info("Knowledge graph: %s", kg_address)
         _configure_llm(config)
+
+        chat_sessions.CURRENT_DATE = config.get("current_date") if "current_date" in config else ""
 
         return CatchUpConversationFactory(
             kg_address=kg_address,

@@ -107,7 +107,7 @@ def main():
 
     llm_backend.configure(args.backend, base_url=args.base_url, model=args.model,
                           timeout=args.timeout, tool_calls=args.tool_calls)
-    date = args.date or chat_sessions._today()
+    date = args.date or chat_sessions.now().strftime("%Y,%b,%d")
     extractor = make_extractor()
     # CapsuleEncoder handles the UtteranceType enum, datetimes and Perspective objects.
     CapsuleEncoder = sys.modules["populate_ekg"].CapsuleEncoder
