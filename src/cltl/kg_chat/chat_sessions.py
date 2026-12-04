@@ -809,6 +809,15 @@ class KgChatSession(ChatSession):
         # populate_ekg_from_annotations' capsule building (events_to_capsules.py) reads them as
         # plain dicts (event_data.get(...)), so dump them first.
         pushable_entry = {**entry, "Output": [extraction.model_dump(mode="json") for extraction in entry["Output"]]}
+
+        # Log what event extraction produced for this turn
+        extraction_dir = Path(self.log_dir).parent / "extraction_logs"
+        extraction_dir.mkdir(parents=True, exist_ok=True)
+        base_name = f"chat{self.chat}_{self.human}"
+        with open(extraction_dir / f"{base_name}_annotations.jsonl", "a") as f:
+            f.write(json.dumps(pushable_entry) + "\n")
+        capsules_path = extraction_dir / f"{base_name}_turn{turn['turn']}_capsules.json"
+
         summary = self._populate_ekg_from_annotations(
             [[pushable_entry]],  # one conversation, containing just this one new turn's entry
             kg_address=self.kg_address,
@@ -817,6 +826,7 @@ class KgChatSession(ChatSession):
             brain=self.brain,
             add_context=self.context_id is None and not self._context_pushed,
             context_id=self.context_id,
+            capsules_out_path=str(capsules_path),
         )
         self._context_pushed = True
         self.kg_pushes.append(summary)
