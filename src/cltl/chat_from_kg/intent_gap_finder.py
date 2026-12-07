@@ -50,7 +50,13 @@ per activity type it covers) of the shape:
   elements ... must first be met before moving on with the conversation") -- see
   next_intent_gap()'s docstring for exactly how each entry is interpreted.
 
-All four are optional; an intent with none of them is trivially always satisfied. Checks run in
+- "typical_fillers" (optional): typical answers per requirement, keyed by role ("patient",
+  "location", ...) or qualification aspect ("duration", "degree", "quantity", ...), e.g.
+  {"location": ["the park", "the gym"], "duration": ["30 minutes", "an hour"]}. Together with
+  what the human reported before (see suggest_fillers()), these let the agent propose likely
+  answers instead of asking an open question.
+
+All four requirement fields are optional; an intent with none of them is trivially always satisfied. Checks run in
 a fixed priority order and stop at (return) the first one not yet met -- see next_intent_gap().
 
 Gap rows this module builds are deliberately kept in the same shape kg_gap_finder.py's
@@ -519,7 +525,7 @@ def _qualification_gap(subject_uri: str, cls_label: str, own_triples: List[Dict]
 # Putting it together: the next thing this intent still wants to know
 # --------------------------------------------------------------------------- #
 
-def next_intent_gap(graph, subject_uri: str, intent: Dict, activity_type: Optional[str] = None) -> Optional[Tuple[Dict, str]]:
+def _next_requirement_gap(graph, subject_uri: str, intent: Dict, activity_type: Optional[str] = None) -> Optional[Tuple[Dict, str]]:
     """The single next requirement `intent` (see load_intents()/find_intent_for_activity_type())
     says is still missing for `subject_uri`, as a (gap, kind) pair in the same shape
     kg_gap_finder.py's find_predicate_gaps()/find_predicate_object_gaps() rows use -- so
@@ -649,6 +655,189 @@ def next_intent_gap(graph, subject_uri: str, intent: Dict, activity_type: Option
 
 
 # --------------------------------------------------------------------------- #
+# Likely fillers: what the human reported before, and what the intent says is typical
+# --------------------------------------------------------------------------- #
+#
+# Instead of an open question ("Where did you cycle?") the agent can propose likely answers
+# ("Did you cycle in the park again?") when there is enough evidence for them. Two sources:
+#   - memory: the fillers this human gave for the same role of earlier activities of the same
+#     type (and, for a label-specific intent such as one symptom, the same label). Only fillers
+#     the human said themselves count: the mention (gaf:Mention) that denotes both the activity
+#     and the filler must be attributed to the human -- otherwise the agent's own questions
+#     ("How long ...?") extracted as qualifications would count as evidence.
+#   - the intent's own "typical_fillers" (see the module docstring).
+# A memory filler is evidence enough (a habit) once it scores SUGGESTION_MIN_EVIDENCE: one point
+# per earlier activity it was reported for, plus TYPICAL_FILLER_BONUS when it is also one of the
+# intent's typical fillers. Without a habit, the intent's typical fillers are offered as examples
+# (when SUGGEST_TYPICAL_FILLERS is True), never as something the human usually does.
+
+SUGGESTION_MIN_EVIDENCE = 2
+TYPICAL_FILLER_BONUS = 1
+MAX_SUGGESTIONS = 2
+SUGGEST_TYPICAL_FILLERS = True
+# A longer filler is a whole sentence the extractor took over, not an answer to propose.
+MAX_SUGGESTION_WORDS = 6
+
+# The roles a requirement's earlier fillers are looked up in: the extractor often puts what was
+# taken (a medicine, a drink) in instrument rather than patient. The expected type still has to
+# match (see _filler_fits()).
+FILLER_SOURCE_ROLES = {"patient": ("patient", "instrument")}
+
+GAF = "http://groundedannotationframework.org/gaf#"
+GRASP = "http://groundedannotationframework.org/grasp#"
+
+# Filler values that are no answer at all: the agent's own question words, pronouns, negations.
+_NON_ANSWER = re.compile(
+    r"^(how|what|when|where|which|who|why)\b|^(i|me|my|you|your|we|us|our|it|this|that|they|them|"
+    r"he|she|his|her|not|no|don.t|never|agent|something|anything)$", re.IGNORECASE)
+_DURATION = re.compile(r"\b(seconds?|minutes?|mins?|hours?|hrs?|days?|nights?|weeks?|months?|years?)\b", re.IGNORECASE)
+_QUANTITY = re.compile(
+    r"\d|\b(glass|cup|mug|bottle|can|pint|tablets?|pills?|doses?|units?|mg|ml|grams?|slices?|pieces?|"
+    r"bowls?|plates?|portions?|spoons?|tablespoons?|teaspoons?|liters?|litres?)\b", re.IGNORECASE)
+_DEGREE = re.compile(
+    r"\b(mild|mildly|moderate|severe|slight|slightly|strong|weak|bad|badly|terrible|awful|intense|"
+    r"light|very|quite|a lot|a little|unbearable)\b|\d+\s*(/|out of)\s*10", re.IGNORECASE)
+_QUALITY = re.compile(
+    r"\b(well|good|great|badly|bad|poor|poorly|restful|restless|fine|okay|ok|deep|light|terrible|"
+    r"tired|refreshed)\b", re.IGNORECASE)
+_ASPECT_PATTERNS = {"duration": _DURATION, "degree": _DEGREE, "quality": _QUALITY}
+
+
+def _filler_fits(value: str, filler_types: Set[str], role: str, expected) -> bool:
+    """Whether an earlier filler `value` (with rdf:type local names `filler_types`) can answer a
+    requirement on `role`: for a qualification, `expected` is the aspect ("duration", ...) and
+    the filler must be typed with it or look like it (_ASPECT_PATTERNS; "quantity" is a number or
+    a unit, but not a duration); for a typed role (patient, location), `expected` is the list of
+    expected types and the filler must carry one of them, or no type at all."""
+    if not value or _NON_ANSWER.search(value.strip()) or len(value.split()) > MAX_SUGGESTION_WORDS:
+        return False
+    if role == "qualification":
+        aspect = _normalize(expected)
+        if aspect in filler_types:
+            return True
+        if aspect == "quantity":
+            return bool(_QUANTITY.search(value)) and not _DURATION.search(value)
+        pattern = _ASPECT_PATTERNS.get(aspect)
+        return bool(pattern and pattern.search(value))
+    expected_types = {_normalize(t) for t in (expected or [])}
+    return not expected_types or not filler_types or bool(expected_types & filler_types)
+
+
+def _sparql_string(text: str) -> str:
+    return (text or "").replace("\\", "").replace('"', "")
+
+
+def memory_fillers(graph, human: str, activity_type: str, subject_uri: str, roles, expected,
+                   role: str, activity_labels: Optional[List[str]] = None) -> List[Dict]:
+    """What `human` reported before for `roles` of their other activities of `activity_type`
+    (not `subject_uri` itself): [{"value", "count"}], most often reported first, where count is
+    the number of activities the value was reported for. Only fillers that fit the requirement
+    (_filler_fits() with `role`/`expected`) and, for a label-specific intent, activities whose
+    label matches one of `activity_labels`. See this section's comment for why the mention must
+    be the human's own."""
+    if not human or not activity_type:
+        return []
+    role_values = " ".join(f"<{kg_gap_finder.NAMESPACE}{r}>" for r in roles)
+    query = f"""
+        SELECT DISTINCT ?a ?alabel ?f ?flabel ?ftype WHERE {{
+            VALUES ?role {{ {role_values} }}
+            ?a a <{kg_gap_finder.NAMESPACE}{_normalize(activity_type)}> ; ?role ?f .
+            FILTER(?a != <{subject_uri}>)
+            ?m <{GAF}containsDenotation> ?a , ?f ; <{GRASP}wasAttributedTo> ?speaker .
+            FILTER(LCASE(REPLACE(STR(?speaker), "^.*/", "")) = "{_sparql_string(human).lower()}")
+            OPTIONAL {{ ?a <{kg_gap_finder.LABEL_PREDICATE}> ?alabel }}
+            OPTIONAL {{ ?f <{kg_gap_finder.LABEL_PREDICATE}> ?flabel }}
+            OPTIONAL {{ ?f a ?ftype . FILTER(STRSTARTS(STR(?ftype), "{kg_gap_finder.NAMESPACE}")) }}
+        }}"""
+    activities = {}  # filler key -> (display value, activity uris, filler types, activity labels)
+    for row in kg_gap_finder.run_query(graph, query):
+        value = (row.get("flabel") or _local_name(row["f"]).replace("_", " ")).strip()
+        entry = activities.setdefault(value.lower(), {"value": value, "activities": set(), "types": set(),
+                                                     "labels": {}})
+        entry["activities"].add(row["a"])
+        if row.get("ftype"):
+            entry["types"].add(_normalize(_local_name(row["ftype"])))
+        if row.get("alabel"):
+            entry["labels"].setdefault(row["a"], set()).add(row["alabel"])
+    fillers = []
+    for entry in activities.values():
+        if not _filler_fits(entry["value"], entry["types"], role, expected):
+            continue
+        matching = entry["activities"]
+        if activity_labels:
+            matching = {a for a in matching
+                        if any(_label_matches(label, declared)
+                               for label in entry["labels"].get(a, ()) for declared in activity_labels)}
+        if matching:
+            fillers.append({"value": entry["value"], "count": len(matching)})
+    fillers.sort(key=lambda f: (-f["count"], f["value"].lower()))
+    return fillers
+
+
+def _same_filler(a: str, b: str) -> bool:
+    a, b = a.strip().lower(), b.strip().lower()
+    return bool(a and b) and (a == b or a in b or b in a)
+
+
+def suggest_fillers(graph, gap: Dict, intent: Dict, human: Optional[str] = None,
+                    activity_type: Optional[str] = None) -> Tuple[List[Dict], Optional[str]]:
+    """Likely answers for `gap` (a next_intent_gap() row with a "fill_role"), as
+    (suggestions, basis): suggestions [{"value", "count", "source"}] -- count the number of
+    earlier activities `human` reported it for, source "memory" or "intent" -- and basis
+    "memory" (a habit of this human, see SUGGESTION_MIN_EVIDENCE) or "intent" (only typical for
+    the activity, from the intent's "typical_fillers"). ([], None) without enough evidence, and
+    for a requirement without a single role to fill (a date)."""
+    role = gap.get("fill_role")
+    if not role:
+        return [], None
+    if role == "qualification":
+        key, expected = gap["predicate"], gap["predicate"]
+    else:
+        key = role
+        expected = [t.strip() for t in (gap.get("object_type") or "").split(" or ") if t.strip()]
+    typical = list((intent.get("typical_fillers") or {}).get(key) or [])
+
+    remembered = memory_fillers(graph, human, activity_type or _infer_activity_type(graph, gap["subject"]),
+                                gap["subject"], FILLER_SOURCE_ROLES.get(role, (role,)), expected, role,
+                                activity_labels=intent.get("activity_labels"))
+    for filler in remembered:
+        filler["score"] = filler["count"] + (TYPICAL_FILLER_BONUS if any(_same_filler(filler["value"], t) for t in typical) else 0)
+    habits = sorted((f for f in remembered if f["score"] >= SUGGESTION_MIN_EVIDENCE),
+                    key=lambda f: (-f["score"], -f["count"]))
+    if habits:
+        return [{"value": f["value"], "count": f["count"], "source": "memory"} for f in habits[:MAX_SUGGESTIONS]], "memory"
+    if typical and SUGGEST_TYPICAL_FILLERS:
+        counts = {t: next((f["count"] for f in remembered if _same_filler(f["value"], t)), 0) for t in typical}
+        ranked = sorted(typical, key=lambda t: -counts[t])  # stable: the intent's own order otherwise
+        return [{"value": t, "count": counts[t], "source": "intent"} for t in ranked[:MAX_SUGGESTIONS]], "intent"
+    return [], None
+
+
+def next_intent_gap(graph, subject_uri: str, intent: Dict, activity_type: Optional[str] = None,
+                    human: Optional[str] = None, suggest: bool = True) -> Optional[Tuple[Dict, str]]:
+    """The next requirement `intent` still misses for `subject_uri` (see _next_requirement_gap()
+    for the order they are checked in, the example questions and the row shape), or None once
+    every requirement is met.
+
+    With `suggest` (the default), the row also carries likely answers: "suggestions" and
+    "suggestion_basis" (see suggest_fillers(); `human` is whose earlier reports count as memory),
+    so the question can propose them instead of asking openly. Both are absent without enough
+    evidence."""
+    result = _next_requirement_gap(graph, subject_uri, intent, activity_type=activity_type)
+    if result is None or not suggest:
+        return result
+    gap, kind = result
+    try:
+        suggestions, basis = suggest_fillers(graph, gap, intent, human=human, activity_type=activity_type)
+    except Exception as exc:  # a failed lookup costs the suggestion, not the question
+        print(f"intent_gap_finder: no suggestions for {subject_uri} ({exc})")
+        suggestions, basis = [], None
+    if suggestions:
+        gap["suggestions"], gap["suggestion_basis"] = suggestions, basis
+    return gap, kind
+
+
+# --------------------------------------------------------------------------- #
 # Convenience entry point (e.g. for notebooks, no argparse needed) + CLI
 # --------------------------------------------------------------------------- #
 
@@ -662,6 +851,7 @@ def find_gap(
     activity_label: str = None,
     intents: List[Dict] = None,
     intents_dir: Union[str, Path, None] = None,
+    human: str = None,
 ) -> Optional[Tuple[Dict, str]]:
     """Convenience wrapper for calling this module directly from a notebook or the CLI below,
     without wiring up a graph/intents list by hand first: loads a graph (endpoint/file, or
@@ -689,7 +879,7 @@ def find_gap(
     intent = find_intent(activity_type, intents, activity_label=activity_label)
     if intent is None:
         return None
-    return next_intent_gap(graph, subject_uri, intent, activity_type=activity_type)
+    return next_intent_gap(graph, subject_uri, intent, activity_type=activity_type, human=human)
 
 
 def main():
@@ -708,12 +898,15 @@ def main():
     parser.add_argument("--activity-label", default=None,
                          help="Activity label/phrase, e.g. headache -- used to disambiguate intents that share one "
                               "activity_type (see find_intent()); inferred from the subject's own rdfs:label if omitted")
+    parser.add_argument("--human", default=None,
+                         help="Whose earlier reports count as memory when suggesting likely answers")
     parser.add_argument("--intents-dir", default=None, help="Directory of intent *.json files (default: intents/ at the project root)")
     args = parser.parse_args()
 
     result = find_gap(
         endpoint=args.endpoint, file=args.file, fmt=args.format, subject_uri=args.subject_uri,
         activity_type=args.activity_type, activity_label=args.activity_label, intents_dir=args.intents_dir,
+        human=args.human,
     )
     if result is None:
         print("No intent match, or nothing missing -- fall back to the LLM.")

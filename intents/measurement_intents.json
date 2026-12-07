@@ -1,33 +1,83 @@
 [
   {
   "activity_types": ["measurement"],
-  "patient_type": ["blood sugar level"],
-  "patient_question": "Did you measure {patient_type} lately?",
+  "patient_type": ["body_function", "blood sugar level"],
+  "patient_question": "Did you measure your blood sugar lately?",
   "activity_date": "date",
   "date_question": "When did you measure {activity}?",
   "secondary_objectives": {
     "patient_qualification": "quantity",
-    "qualification_question": "What {patient_type} did you measure?"
+    "qualification_question": "What blood sugar level did you measure?"
+  },
+  "typical_fillers": {
+    "quantity": ["4 to 7 mmol/L before a meal", "below 9 mmol/L after a meal"]
   }}
   ,
   {
   "activity_types": ["measurement"],
-  "patient_type": ["heart rate"],
-  "patient_question": "Did you measure {patient_type} lately?",
+  "activity_labels": ["heart rate", "pulse"],
+  "patient_type": ["body_function", "heart rate"],
+  "patient_question": "Did you measure your heart rate lately?",
   "activity_date": "date",
   "date_question": "When did you measure {activity}?",
   "secondary_objectives": {
     "patient_qualification": "quantity",
-    "qualification_question": "What {patient_type} did you measure?"
+    "qualification_question": "What heart rate did you measure?"
+  },
+  "typical_fillers": {
+    "quantity": ["60 to 100 beats per minute at rest"]
   }},
   {
   "activity_types": ["measurement"],
-  "patient_type": ["blood pressure"],
-  "patient_question": "Did you measure {patient_type} lately?",
+  "activity_labels": ["pressure"],
+  "patient_type": ["body_function", "blood pressure"],
+  "patient_question": "Did you measure your blood pressure lately?",
   "activity_date": "date",
   "date_question": "When did you measure {activity}?",
   "secondary_objectives": {
     "patient_qualification": "quantity",
-    "qualification_question": "What {patient_type} did you measure?"
+    "qualification_question": "What blood pressure did you measure?"
+  },
+  "typical_fillers": {
+    "quantity": ["around 120/80 mmHg", "below 140/90 mmHg"]
+  }},
+  {
+  "activity_types": ["measurement"],
+  "activity_labels": ["cholesterol", "LDL", "HDL", "lipid"],
+  "patient_type": ["body_function", "cholesterol"],
+  "patient_question": "Did you have your cholesterol measured lately?",
+  "activity_date": "date",
+  "date_question": "When was your {activity} measured?",
+  "secondary_objectives": {
+    "patient_qualification": "quantity",
+    "qualification_question": "What was your cholesterol?"
+  },
+  "typical_fillers": {
+    "quantity": ["total below 5 mmol/L", "LDL below 2.6 mmol/L"]
+  }},
+  {
+  "activity_types": ["measurement"],
+  "activity_labels": ["weight", "weigh", "kilos", "scale", "BMI"],
+  "patient_type": ["body_function", "weight"],
+  "patient_question": "Did you check your weight lately?",
+  "activity_date": "date",
+  "date_question": "When did you weigh yourself?",
+  "secondary_objectives": {
+    "patient_qualification": "quantity",
+    "qualification_question": "What was your weight?"
+  }},
+  {
+  "activity_types": ["measurement"],
+  "activity_labels": ["breathing", "breath", "oxygen", "saturation", "respiratory"],
+  "patient_type": ["body_function", "breathing"],
+  "patient_question": "Did you check your breathing or oxygen level lately?",
+  "activity_date": "date",
+  "date_question": "When did you check your {activity}?",
+  "secondary_objectives": {
+    "patient_qualification": "quantity",
+    "qualification_question": "What did you measure for your breathing?"
+  },
+  "typical_fillers": {
+    "quantity": ["12 to 20 breaths per minute at rest", "95 to 100% oxygen saturation"]
   }}
 ]

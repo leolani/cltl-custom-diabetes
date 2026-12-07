@@ -337,6 +337,9 @@ class PromptProcessor():
         if human is not None and gap["predicate"] in AGENT_PREDICATES:
             return self.get_prompt_for_agent_gap(gap, human)
 
+        if gap.get("suggestions"):
+            return self._get_prompt_for_suggestive_gap(gap, kind)
+
         question_template = gap.get("question_template")
         if question_template:
             content = question_template
@@ -345,17 +348,7 @@ class PromptProcessor():
                 content += f". Already known about this same event: {context_text}"
             return [self._instruct.get_instruct_for_templated_gap(), {"role": "user", "content": content}]
 
-        subject_label = self._label_for_subject(gap)
-        predicate_label = local_name(gap["predicate"])
-        if kind == "predicate":
-            gap_type = "something"
-        elif kind == "predicate_object_type":
-            gap_type = local_name(gap["object_type"])
-        elif kind == "predicate_object_instance":
-            gap_type = local_name(gap["object"])
-        else:
-            raise ValueError(f"Unknown gap kind {kind!r}, expected 'predicate', 'predicate_object_type' or 'predicate_object_instance'")
-        gap_text = f"{subject_label}, {predicate_label}, {gap_type}"
+        gap_text = self._gap_triple_text(gap, kind)
 
         examples_text = self._format_peer_examples(gap)
         if examples_text:
@@ -368,6 +361,44 @@ class PromptProcessor():
             return [self._instruct.get_instruct_for_subject_gap_with_context(), {"role": "user", "content": gap_text}]
 
         return [self._instruct.get_instruct_for_subject_gap(), {"role": "user", "content": gap_text}]
+
+    def _gap_triple_text(self, gap: dict, kind: str) -> str:
+        """The gap as "<subject label>, <predicate>, <type of the missing object>"."""
+        subject_label = self._label_for_subject(gap)
+        predicate_label = local_name(gap["predicate"])
+        if kind == "predicate":
+            gap_type = "something"
+        elif kind == "predicate_object_type":
+            gap_type = local_name(gap["object_type"])
+        elif kind == "predicate_object_instance":
+            gap_type = local_name(gap["object"])
+        else:
+            raise ValueError(f"Unknown gap kind {kind!r}, expected 'predicate', 'predicate_object_type' or 'predicate_object_instance'")
+        return f"{subject_label}, {predicate_label}, {gap_type}"
+
+    @staticmethod
+    def _format_suggestions(gap: dict) -> str:
+        """A gap row's "suggestions" (intent_gap_finder.suggest_fillers()) for the prompt, each
+        with where it comes from, e.g. "6 hours (the person reported this 3 times before)"."""
+        parts = []
+        for suggestion in gap.get("suggestions") or []:
+            if suggestion["source"] == "memory":
+                times = "once" if suggestion["count"] == 1 else f"{suggestion['count']} times"
+                parts.append(f"{suggestion['value']} (the person reported this {times} before)")
+            else:
+                parts.append(f"{suggestion['value']} (typical for this activity, not known for this person)")
+        return "; ".join(parts)
+
+    def _get_prompt_for_suggestive_gap(self, gap: dict, kind: str):
+        """A question proposing the likely answers of a gap row with "suggestions", instead of
+        an open one -- see get_instruct_for_suggestive_gap()."""
+        question = gap.get("question_template") or self._gap_triple_text(gap, kind)
+        content = f"Candidate question: {question}\nLikely answers: {self._format_suggestions(gap)}"
+        context_text = self._format_known_context(gap)
+        if context_text:
+            content += f"\nAlready known about this same event: {context_text}"
+        instruct = self._instruct.get_instruct_for_suggestive_gap(gap.get("suggestion_basis") or "memory")
+        return [instruct, {"role": "user", "content": content}]
 
     #### Handling the human's ANSWER to a get_prompt_for_agent_gap() confirmation question --
     #### chat_sessions.KgChatSession._handle_confirmation_reply() uses these two together:
@@ -402,12 +433,17 @@ class PromptProcessor():
     #### first, to classify what the human said, then whichever ack applies once that's resolved
     #### (an UNRELATED reply gets neither -- see chat_sessions.py for why).
 
-    def get_prompt_for_intent_answer_response(self, question: str, reply: str):
+    def get_prompt_for_intent_answer_response(self, question: str, reply: str, suggestions=None):
         """Build a [instruct, user-message] prompt asking the LLM to classify a human's reply to
         an intent-driven follow-up question as one of "ANSWER: <value>" / DECLINE / UNRELATED
         (see get_instruct_for_intent_answer_response() for the exact contract). `question` is
-        that follow-up's own text, so the classifier has it as context for what's being asked."""
+        that follow-up's own text, so the classifier has it as context for what's being asked.
+        `suggestions`, the gap row's "suggestions" when the question proposed likely answers,
+        makes accepting one of them an ANSWER and turning them down a REJECT."""
         content = f"Question asked: {question}\nReply: {reply}"
+        if suggestions:
+            content += (f"\nProposed answers ({len(suggestions)}): "
+                        + "; ".join(s["value"] for s in suggestions))
         return [self._instruct.get_instruct_for_intent_answer_response(), {"role": "user", "content": content}]
 
     def get_prompt_for_gap_declined_ack(self, gap: dict, previous_replies=None):
@@ -419,6 +455,56 @@ class PromptProcessor():
         predicate_label = local_name(gap["predicate"])
         content = f"{subject_label}, {predicate_label}" + _previous_replies_note(previous_replies)
         return [self._instruct.get_instruct_for_gap_declined_ack(), {"role": "user", "content": content}]
+
+
+# Short replies to a question that proposed likely answers (see suggestion_reply()): a weak
+# LLM classifier reads a plain "no" there as "it did not happen" and a "yes" to two proposals as
+# the first one, so these are decided here instead.
+_YES_WORDS = {"yes", "yeah", "yep", "yup", "ya", "correct", "right", "exactly", "indeed", "sure", "usual",
+              "same", "always", "ok", "okay"}
+_YES_FILLER = {"that's", "thats", "that", "is", "it", "was", "as", "again", "before", "like", "the", "i", "did",
+               "think", "so", "just", "always"}
+_NO_WORDS = {"no", "nope", "nah", "not", "wasn't", "isn't", "else", "different", "other"}
+_NO_FILLER = {"it", "that", "was", "this", "time", "something", "really", "quite", "a", "the", "one", "thing",
+              "neither", "none", "of", "them", "those", "these"}
+_ORDINALS = {"first": 0, "1": 0, "1st": 0, "former": 0, "second": 1, "2": 1, "2nd": 1, "latter": -1, "last": -1}
+
+
+def suggestion_reply(reply: str, suggestions) -> tuple:
+    """Decide a short reply to a question that proposed `suggestions` without an LLM:
+    ("answer", <value>) for a yes to a single proposal or for pointing at one ("the second one"),
+    ("reject", None) for a plain no or a yes to several proposals, and (None, None) for any
+    other reply, which is left to the LLM classifier."""
+    if not suggestions:
+        return None, None
+    words = re.findall(r"[a-z0-9']+", (reply or "").lower().replace("\u2019", "'"))
+    if not words or len(words) > 6:
+        return None, None
+    word_set = set(words)
+    pointed = [_ORDINALS[w] for w in words if w in _ORDINALS]
+    if pointed and word_set <= set(_ORDINALS) | {"the", "one", "option", "i", "think", "it", "was"}:
+        index = pointed[0]
+        if -len(suggestions) <= index < len(suggestions):
+            return "answer", suggestions[index]["value"]
+    if word_set & _YES_WORDS and word_set <= _YES_WORDS | _YES_FILLER:
+        return ("answer", suggestions[0]["value"]) if len(suggestions) == 1 else ("reject", None)
+    if word_set & _NO_WORDS and word_set <= _NO_WORDS | _NO_FILLER:
+        return "reject", None
+    return None, None
+
+
+def with_suggestions(question: str, gap: dict) -> str:
+    """`question` as generated for a gap row with "suggestions", with the proposals appended
+    when the LLM left all of them out -- otherwise the person cannot confirm one."""
+    suggestions = gap.get("suggestions") or []
+    text = (question or "").lower()
+    if not suggestions or any(s["value"].lower() in text for s in suggestions):
+        return question
+    values = [s["value"] for s in suggestions]
+    options = values[0] if len(values) == 1 else ", ".join(values[:-1]) + " or " + values[-1]
+    if gap.get("suggestion_basis") == "memory":
+        return f"{question} Was it {options}, like before?"
+    return f"{question} Something like {options}?"
 
 
 def _previous_replies_note(previous_replies) -> str:

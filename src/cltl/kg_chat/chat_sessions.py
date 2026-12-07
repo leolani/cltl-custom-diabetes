@@ -377,7 +377,7 @@ def _load_kg_dependencies():
     import kg_gap_finder
     import intent_gap_finder
     from llm_triple_replier import LLMTripleReplier
-    from prompts.response_processor import AGENT_PREDICATES
+    from prompts.response_processor import AGENT_PREDICATES, suggestion_reply, with_suggestions
 
     _KG_DEPS = {
         "LLM_EventExtraction": LLM_EventExtraction,
@@ -386,6 +386,8 @@ def _load_kg_dependencies():
         "intent_gap_finder": intent_gap_finder,
         "LLMTripleReplier": LLMTripleReplier,
         "AGENT_PREDICATES": AGENT_PREDICATES,
+        "suggestion_reply": suggestion_reply,
+        "with_suggestions": with_suggestions,
     }
     return _KG_DEPS
 
@@ -949,10 +951,14 @@ class KgChatSession(ChatSession):
         self._last_selected_gap = {
             "subject": gap["subject"], "predicate": gap["predicate"], "kind": kind,
             "peer_coverage": gap.get("peer_coverage"),
+            "suggestions": [s["value"] for s in gap.get("suggestions") or []],
+            "suggestion_basis": gap.get("suggestion_basis"),
         }
         self._asked_gap_keys.add(self._gap_key(gap))
         prompt = self.replier._processor.get_prompt_for_kg_gap(gap, kind, human=self.human)
         reply = _call_openai("generating a knowledge-graph follow-up question", self.replier.reply, prompt)
+        if gap.get("suggestions"):
+            reply = _load_kg_dependencies()["with_suggestions"](reply, gap)
         if gap["predicate"] in self._agent_predicates:
             self._pending_confirmation = (gap, kind, reply)
         elif gap.get("fill_role"):
@@ -1177,7 +1183,7 @@ class KgChatSession(ChatSession):
     # Handling the human's answer to a pending (non-agent-like) intent gap question
     # ------------------------------------------------------------------- #
 
-    def _classify_intent_answer_reply(self, question: str, reply_text: str):
+    def _classify_intent_answer_reply(self, question: str, reply_text: str, suggestions=None):
         """Classify a human reply to a pending intent-driven gap question (see
         _reply_from_gaps()'s self._pending_intent_answer branch) as one of:
           - ("answer", <value>) -- the reply answers the question; <value> is that answer.
@@ -1185,11 +1191,19 @@ class KgChatSession(ChatSession):
           - ("unrelated", None) -- neither -- e.g. a clarifying question back, or a change of
             subject (see get_instruct_for_intent_answer_response()'s own docstring on why this
             third case matters here in a way it doesn't for a plain yes/no confirmation).
+          - ("reject", None) -- only when the question proposed `suggestions` (likely answers,
+            see intent_gap_finder.suggest_fillers()): none of them is confirmed and no other
+            answer is given. Accepting one of them is an ("answer", <that suggestion>).
         Falls back to ("unrelated", None) for anything the classifier LLM doesn't return in one
         of the three expected forms, or an "ANSWER:" with no usable value after it -- the safe
         choice, since it never pushes an unverified value to the KG, only lets the turn run
         through the ordinary extraction pipeline instead."""
-        prompt = self.replier._processor.get_prompt_for_intent_answer_response(question, reply_text)
+        # A short yes/no/"the second one" to proposed answers is decided without the LLM, see
+        # response_processor.suggestion_reply().
+        verdict, value = _load_kg_dependencies()["suggestion_reply"](reply_text, suggestions)
+        if verdict:
+            return verdict, value
+        prompt = self.replier._processor.get_prompt_for_intent_answer_response(question, reply_text, suggestions)
         raw = (_call_openai(
             "interpreting your answer to the follow-up question", self.replier.reply, prompt,
             **llm_backend.decision_sampling()
@@ -1201,6 +1215,8 @@ class KgChatSession(ChatSession):
                 return "answer", value
         if upper.startswith("DECLINE"):
             return "decline", None
+        if suggestions and upper.startswith("REJECT"):
+            return "reject", None
         return "unrelated", None
 
     def _handle_intent_answer_reply(self, human_turn: dict):
@@ -1223,12 +1239,15 @@ class KgChatSession(ChatSession):
             ask instead -- _continue_after_ack() is what supplies a genuinely NEW thread instead
             (see KgIntentChatSession's own MAX_INTENT_GAP_ATTEMPTS backstop for the belt-and-braces
             version of this, covering the cases this classifier itself might still get wrong).
+          - reject (only after a question that proposed likely answers, see
+            intent_gap_finder.suggest_fillers()) -> push nothing, and ask the same requirement
+            again as an open question, without the proposals.
           - unrelated -> push nothing, ask nothing here; returns (False, None) so say() runs the
             turn through the normal annotate-and-push/gap-finding flow instead, exactly as if
             there had been no pending intent answer at all (e.g. "what body function?" -- a
             clarifying question back, not an answer or a decline).
 
-        Returns (handled, reply): (True, <text>) for answer/decline, (False, None) for unrelated.
+        Returns (handled, reply): (True, <text>) for answer/decline/reject, (False, None) for unrelated.
         If classifying the reply times out, self._pending_intent_answer is restored (the human's
         answer was never actually read) before the ChatTimeoutError propagates to say(), same
         reasoning as _handle_confirmation_reply()'s own restore.
@@ -1246,7 +1265,8 @@ class KgChatSession(ChatSession):
         }
         self._pending_triples_pushed = []
         try:
-            verdict, value = self._classify_intent_answer_reply(question, human_turn["utterance"])
+            verdict, value = self._classify_intent_answer_reply(question, human_turn["utterance"],
+                                                                gap.get("suggestions"))
         except ChatTimeoutError:
             self._pending_intent_answer = (gap, kind, question)
             raise
@@ -1259,6 +1279,14 @@ class KgChatSession(ChatSession):
             ack_prompt = self.replier._processor.get_prompt_for_gap_filled_ack(gap, value, self._recent_agent_replies())
             ack = _call_openai("acknowledging your answer", self.replier.reply, ack_prompt)
             return True, self._continue_after_ack(ack, gap["subject"])
+
+        if verdict == "reject":
+            # The proposed answers were wrong: ask the same requirement as an open question.
+            open_gap = {k: v for k, v in gap.items() if k not in ("suggestions", "suggestion_basis")}
+            prompt = self.replier._processor.get_prompt_for_kg_gap(open_gap, kind, human=self.human)
+            open_question = _call_openai("generating a knowledge-graph follow-up question", self.replier.reply, prompt)
+            self._pending_intent_answer = (open_gap, kind, open_question)
+            return True, open_question
 
         if verdict == "decline":
             ack_prompt = self.replier._processor.get_prompt_for_gap_declined_ack(gap, self._recent_agent_replies())
@@ -1396,7 +1424,9 @@ class KgIntentChatSession(KgChatSession):
         gave_up = False
         if intent is not None:
             graph = self._kg_gap_finder.load_graph_from_endpoint(self.kg_address)
-            next_gap = self._intent_gap_finder.next_intent_gap(graph, subject_uri, intent, activity_type=activity_type)
+            # human: their earlier reports are the memory likely answers are suggested from.
+            next_gap = self._intent_gap_finder.next_intent_gap(graph, subject_uri, intent, activity_type=activity_type,
+                                                               human=self.human)
             if next_gap is not None:
                 gap, kind = next_gap
                 requirement_key = (id(intent), kind, gap["predicate"])
@@ -1434,4 +1464,6 @@ class KgIntentChatSession(KgChatSession):
             )
         if entry["selected_gap"]:
             g = entry["selected_gap"]
-            print(f"    selected gap: subject={g['subject']} predicate={g['predicate']} kind={g['kind']}")
+            suggested = (f" suggested={g['suggestions']} ({g['suggestion_basis']})"
+                         if g.get("suggestions") else "")
+            print(f"    selected gap: subject={g['subject']} predicate={g['predicate']} kind={g['kind']}{suggested}")

@@ -148,6 +148,35 @@ class Instruct():
         return instruct
 
 
+    def get_instruct_for_suggestive_gap(self, basis: str = "memory"):
+        """Used when a gap row carries "suggestions" (see intent_gap_finder.suggest_fillers()):
+        likely answers from the person's own earlier reports (`basis` "memory"), or only typical
+        answers for the activity (`basis` "intent"). Instead of an open question, the person is
+        offered those answers to confirm, while another answer stays possible."""
+        if basis == "memory":
+            framing = "The likely answers are what this person reported before, so you may present \
+         them as what they usually do, e.g. \"Did you cycle for about an hour again?\". "
+        else:
+            framing = "The likely answers are only typical for this kind of activity: nothing is \
+         known about this person, so offer them as examples, e.g. \"Was it something like \
+         metformin or insulin?\", and never use the words usual, usually, again, as always or \
+         last time. "
+        instruct = {"role": "system", "content": "You are an intelligent assistant. \
+         I will give you as input: a candidate question, likely answers to it, and optionally \
+         facts about this same event that are already known. \
+         Rephrase the candidate question in plain " + self._language + " as one short, natural \
+         question that proposes the likely answers, so the person can simply confirm one, \
+         while leaving room for a different answer. " + framing + "\
+         Keep asking exactly what the candidate question asks, about nothing else. \
+         If facts about this same event are already known, weave them in instead of asking \
+         about them again, and address the person as \"you\". \
+         Do not give an explanation. \
+         Do not use the words agent, patient or experiencer. \
+         The response should be just the question and nothing else."
+               }
+        return instruct
+
+
     def get_instruct_for_agent_confirmation(self):
         """Used by prompts.response_processor.get_prompt_for_agent_gap() for a gap on the
         `agent`/`agent_patient` role: instead of asking who did something (get_instruct_for_subject_gap()
@@ -225,9 +254,18 @@ class Instruct():
          for a reply that actually contains an answer, however short. \
          UNRELATED -- the reply does not answer or decline the question at all -- e.g. it asks a \
          clarifying question back, or changes the subject. \
-         When genuinely unsure between ANSWER and DECLINE, prefer ANSWER -- a wrong DECLINE \
-         silently throws away real information the person just gave you. \
-         Respond with exactly one line, exactly one of these three forms, and nothing else -- \
+         If proposed answers are listed after the reply, the question offered those answers to \
+         confirm, and these rules come first: \
+         (1) the reply gives its own value, e.g. \"no, only 4 hours\" -> ANSWER: 4 hours -- the \
+         person's own value, never a proposed one; \
+         (2) the reply accepts exactly one proposed answer -- yes, that's right, as usual, or \
+         naming or pointing at one, e.g. \"the first one\" -- and when several answers were \
+         proposed, it is clear which -> ANSWER: <that proposed answer>; \
+         (3) otherwise, a no (\"no\", \"not really\", \"something else\", \"not this time\") \
+         or a yes when several answers were proposed and it is unclear which -> REJECT. \
+         Only a reply that says the activity itself did not happen or that the person does not \
+         know is DECLINE. REJECT is only possible when proposed answers are listed. \
+         Respond with exactly one line, exactly one of these forms, and nothing else -- \
          no explanation, no extra punctuation."
                }
         return instruct
