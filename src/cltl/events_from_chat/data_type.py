@@ -6,7 +6,11 @@ these enums in one place means the prompt, the code and the tool can never drift
 out of sync — change a value here and regenerate dropdown_values.js.
 """
 
+import json
+import os
 from enum import Enum
+from pathlib import Path
+from typing import Optional
 
 
 class ActivityType(str, Enum):
@@ -190,3 +194,73 @@ ROLE_TYPES = {
 def quoted_values(enum_cls) -> str:
         """Render an enum's values as a quoted, comma-separated list for embedding in prompt text."""
         return ", ".join(f'"{member.value}"' for member in enum_cls)
+
+# Constraints on the roles per activity type, in an editable JSON file (role_constraints.json;
+# its _comment explains the format). Another file is used by pointing the ROLE_CONSTRAINTS_FILE
+# environment variable at it, or by passing a path to load_role_constraints().
+DEFAULT_ROLE_CONSTRAINTS_FILE = Path(__file__).with_name("role_constraints.json")
+ROLE_CONSTRAINTS_ENV = "ROLE_CONSTRAINTS_FILE"
+DROP = "drop"
+
+
+def role_constraints_path(path: Optional[str] = None) -> Path:
+        """The constraints file to use: `path` if given, else $ROLE_CONSTRAINTS_FILE, else
+        DEFAULT_ROLE_CONSTRAINTS_FILE."""
+        return Path(path or os.environ.get(ROLE_CONSTRAINTS_ENV) or DEFAULT_ROLE_CONSTRAINTS_FILE)
+
+
+def _role_type_values(role: str) -> set:
+        return {member.value for member in ROLE_TYPES.get(role, ROLE_TYPES["default"])}
+
+
+def _check_role_rules(where: str, rules: dict):
+        """Raise ValueError when a block of the constraints file names a role, type or activity
+        type outside the closed vocabularies above -- a typo would otherwise silently do nothing."""
+        roles = {member.value for member in SemanticRole}
+        for key in ("required_roles", "excluded_roles"):
+                for role in rules.get(key, []):
+                        if role not in roles:
+                                raise ValueError(f"{where}: {key} names unknown role '{role}'")
+        for role, rule in rules.get("roles", {}).items():
+                if role not in roles or role == SemanticRole.time.value:
+                        raise ValueError(f"{where}: no typed role '{role}'")
+                allowed = _role_type_values(role)
+                types = rule.get("types", [])
+                unknown = [t for t in types if t not in allowed]
+                if not types or unknown:
+                        raise ValueError(f"{where}: role '{role}' needs types from {sorted(allowed)}, got {types}")
+                otherwise = rule.get("otherwise")
+                if otherwise is not None and otherwise != DROP and otherwise not in types:
+                        raise ValueError(f"{where}: role '{role}' otherwise must be \"{DROP}\" or one of {types}, got '{otherwise}'")
+
+
+def load_role_constraints(path: Optional[str] = None) -> dict:
+        """The constraints file role_constraints_path() picks, checked against the vocabularies:
+        {"default": {...}, "activity_types": {<activity type value>: {...}}}."""
+        with open(role_constraints_path(path), encoding="utf-8") as f:
+                constraints = json.load(f)
+        constraints.setdefault("default", {})
+        constraints.setdefault("activity_types", {})
+        _check_role_rules("default", constraints["default"])
+        activity_types = {member.value for member in ActivityType}
+        for activity_type, rules in constraints["activity_types"].items():
+                if activity_type not in activity_types:
+                        raise ValueError(f"unknown activity type '{activity_type}' (one of {sorted(activity_types)})")
+                _check_role_rules(activity_type, rules)
+        return constraints
+
+
+def role_constraints_for(constraints: dict, activity_type) -> dict:
+        """The rules for one activity type (an ActivityType or its value, or None): the default
+        rules plus the activity type's own; the required and excluded roles of both count, and
+        the activity type's rule for a role replaces the default rule for that role."""
+        value = getattr(activity_type, "value", activity_type)
+        default = constraints.get("default", {})
+        own = constraints.get("activity_types", {}).get(value, {}) if value else {}
+        def both(key):
+                return list(dict.fromkeys(default.get(key, []) + own.get(key, [])))
+        return {
+                "required_roles": both("required_roles"),
+                "excluded_roles": both("excluded_roles"),
+                "roles": {**default.get("roles", {}), **own.get("roles", {})},
+        }

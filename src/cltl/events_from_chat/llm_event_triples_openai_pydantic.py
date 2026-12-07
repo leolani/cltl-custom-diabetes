@@ -193,7 +193,7 @@ class LLM_EventExtraction:
                  base_url: Optional[str] = None, model: str = DEFAULT_MODEL,
                  tool_calls: bool = True, history_turns: Optional[int] = None,
                  temperature: Optional[float] = None, extra_rules: bool = False,
-                 examples_path: Optional[str] = None):
+                 examples_path: Optional[str] = None, constraints_path: Optional[str] = None):
         """
         :param temperature: sampling temperature of the extraction calls; None leaves the
             server's default. 0 makes a local server (llama-server samples at ~0.8 by default)
@@ -203,6 +203,9 @@ class LLM_EventExtraction:
         :param examples_path: a JSON file of few-shot examples to put in the instructions, in
             the shape of srl_few_shot_examples.json. None uses $SRL_EXAMPLES_FILE if set, else
             srl_few_shot_examples.json (see prompts.srl_examples_path()).
+        :param constraints_path: a JSON file of role constraints per activity type, in the shape
+            of role_constraints.json, told to the model and checked by check_compliance(). None
+            uses $ROLE_CONSTRAINTS_FILE if set, else role_constraints.json.
         :param api_key, base_url: another OpenAI-compatible server, such as llama.cpp's
             llama-server (base_url "http://localhost:8080/v1"), and its key. Default:
             OPENAI_API_KEY and OpenAI itself.
@@ -230,7 +233,9 @@ class LLM_EventExtraction:
         self._history_turns = history_turns
         self._sampling = {} if temperature is None else {"temperature": temperature}
         self._history = []
-        instructions = prompts.build_srl_prompt(examples_path) + (EXTRA_RULES if extra_rules else "")
+        self._role_constraints = data_type.load_role_constraints(constraints_path)
+        instructions = (prompts.build_srl_prompt(examples_path, constraints_path)
+                        + (EXTRA_RULES if extra_rules else ""))
         self._instruct = [{"role": "system", "content": instructions}]
         self._known_activities = {}
 
@@ -377,6 +382,7 @@ class LLM_EventExtraction:
         describing an auto-correction are included too, so corrections stay visible in logs even
         though the extraction itself has already been fixed by the time this returns."""
         issues = []
+        introduced = set()
         for i, extraction in enumerate(extractions):
             prefix = f"extraction[{i}]"
             activity = extraction.activity
@@ -396,6 +402,7 @@ class LLM_EventExtraction:
                     known_type = self._known_activities.get(activity.activity_id)
                     if known_type is None:
                         self._known_activities[activity.activity_id] = activity.type
+                        introduced.add(activity.activity_id)
                     elif activity.type != known_type:
                         issues.append(f"{prefix}: activity_id '{activity.activity_id}' reused with type '{activity.type.value}' but was first introduced as '{known_type.value}'")
             else:
@@ -428,6 +435,51 @@ class LLM_EventExtraction:
                 if resolved.time_expression not in time_values:
                     issues.append(f"{prefix}: time_resolved expression '{resolved.time_expression}' has no matching entry in time")
 
+            issues += self.apply_role_constraints(prefix, extraction, activity.activity_id in introduced)
+
+        return issues
+
+    def apply_role_constraints(self, prefix, extraction, introduced):
+        """Check one extraction against the role constraints of its activity type (see
+        role_constraints.json), repairing it IN PLACE where the constraints say how: a filler
+        of an excluded role is dropped, a filler of a type a role does not allow is retyped or
+        dropped as its "otherwise" says. Returns the issues, repairs included; a required role
+        is only asked of an activity this turn introduces."""
+        activity = extraction.activity
+        activity_type = activity.type or self._known_activities.get(activity.activity_id)
+        if activity_type is None:
+            return []
+        rules = data_type.role_constraints_for(self._role_constraints, activity_type)
+        where = f"{prefix}: {activity_type.value} '{activity.value or activity.activity_id}'"
+        issues = []
+        for role in rules["excluded_roles"]:
+            for span in getattr(extraction, role, None) or []:
+                issues.append(f"{where}: dropped {role} '{span.value}', not allowed for this activity type")
+            if getattr(extraction, role, None):
+                setattr(extraction, role, [])
+        for role, rule in rules["roles"].items():
+            kept = []
+            for span in getattr(extraction, role, None) or []:
+                span_type = getattr(span.type, "value", span.type)
+                if span_type in rule["types"]:
+                    kept.append(span)
+                    continue
+                otherwise = rule.get("otherwise")
+                if otherwise == data_type.DROP:
+                    issues.append(f"{where}: dropped {role} '{span.value}' of type '{span_type}' (allowed: {rule['types']})")
+                    continue
+                if otherwise:
+                    span.type = type(span.type)(otherwise)
+                    issues.append(f"{where}: retyped {role} '{span.value}' from '{span_type}' to '{otherwise}'")
+                else:
+                    issues.append(f"{where}: {role} '{span.value}' has type '{span_type}' (allowed: {rule['types']})")
+                kept.append(span)
+            if getattr(extraction, role, None):
+                setattr(extraction, role, kept)
+        if introduced:
+            for role in rules["required_roles"]:
+                if not getattr(extraction, role, None):
+                    issues.append(f"{where}: no {role}, which this activity type should have")
         return issues
 
     def annotate_all_turns_in_conversation(self, input={}):

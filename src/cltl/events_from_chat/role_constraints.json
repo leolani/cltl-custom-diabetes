@@ -1,0 +1,71 @@
+{
+  "_comment": [
+    "Constraints on the semantic roles of an extracted activity or condition. They are told to the",
+    "extraction model in its instructions (prompts.build_srl_prompt) and checked on what it returns",
+    "(LLM_EventExtraction.check_compliance). Another file is used by pointing the",
+    "ROLE_CONSTRAINTS_FILE environment variable at it, or by passing constraints_path.",
+    "",
+    "default: applies to every activity type. activity_types: per activity type (the values of",
+    "data_type.ActivityType, e.g. \"measurement\", \"physical condition\"); a role given there replaces",
+    "the default for that role.",
+    "",
+    "Per activity type:",
+    "  required_roles: roles a NEW activity of this type should have; a missing one is reported",
+    "                  (it cannot be repaired).",
+    "  excluded_roles: roles this activity type may not have; such fillers are dropped.",
+    "  roles: {<role>: {\"types\": [...], \"otherwise\": ...}}",
+    "    types:     the role types (data_type.RoleType, or ResultType for result) a filler may have.",
+    "    otherwise: what to do with a filler of another type: a type from \"types\" to retype it to,",
+    "               \"drop\" to remove it, or left out to only report it."
+  ],
+  "default": {
+    "roles": {
+      "agent": {"types": ["person", "group", "organization"]},
+      "agent_patient": {"types": ["person", "group"]},
+      "experiencer": {"types": ["person", "group"]},
+      "location": {"types": ["place", "city", "country", "indoor", "outdoor", "body_part", "other"]}
+    }
+  },
+  "activity_types": {
+    "measurement": {
+      "required_roles": ["patient"],
+      "roles": {
+        "patient": {"types": ["body_function"], "otherwise": "body_function"},
+        "instrument": {"types": ["tool", "object"]}
+      }
+    },
+    "take_food": {
+      "required_roles": ["patient"],
+      "roles": {
+        "patient": {"types": ["food"], "otherwise": "food"}
+      }
+    },
+    "take_drink": {
+      "required_roles": ["patient"],
+      "roles": {
+        "patient": {"types": ["drink"], "otherwise": "drink"}
+      }
+    },
+    "take_medicine": {
+      "required_roles": ["patient"],
+      "roles": {
+        "patient": {"types": ["medication", "substance"], "otherwise": "medication"},
+        "instrument": {"types": ["tool", "object"]}
+      }
+    },
+    "exercise": {
+      "roles": {
+        "instrument": {"types": ["tool", "vehicle", "object"]}
+      }
+    },
+    "symptom": {
+      "excluded_roles": ["agent"]
+    },
+    "physical condition": {
+      "excluded_roles": ["agent"]
+    },
+    "mental condition": {
+      "excluded_roles": ["agent"]
+    }
+  }
+}

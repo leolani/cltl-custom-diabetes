@@ -6,6 +6,7 @@ from typing import Optional
 
 from data_type import (
     ActivityType,
+    load_role_constraints,
     RoleType,
     ResultType,
     EmotionLabel,
@@ -53,6 +54,8 @@ _prompt_conversational_srl_annotation_template = Template('''You are annotating 
     then re-read utterance[offset : offset + length] and confirm it reproduces "value" character for character. Do not estimate or guess an offset — locate the exact substring first.
     
     If there is no match of "value" with the "utterance" text of the MOST RECENT user message, DO NOT output the activity or role.
+
+$role_constraints
     
     Do not output any other text than the JSON array.
 
@@ -97,9 +100,40 @@ def format_srl_examples(examples: list) -> str:
     return "\n\n".join(blocks)
 
 
-def build_srl_prompt(examples_path: Optional[str] = None) -> str:
-    """The SRL annotation instructions, with the closed vocabularies of data_type.py and the
-    few-shot examples of the file srl_examples_path() picks filled in."""
+def _quoted(values) -> str:
+    return " or ".join(f'"{value}"' for value in values)
+
+
+def format_role_constraints(constraints: dict) -> str:
+    """The role constraints (see role_constraints.json) as prompt text: one line per activity
+    type, after a line for the defaults."""
+    def describe(rules):
+        parts = []
+        for role in rules.get("required_roles", []):
+            parts.append(f"always extract the {role} when the utterance names it")
+        for role in rules.get("excluded_roles", []):
+            parts.append(f"never use {role}")
+        for role, rule in rules.get("roles", {}).items():
+            parts.append(f"{role} has type {_quoted(rule['types'])}")
+        return "; ".join(parts)
+
+    lines = []
+    if describe(constraints.get("default", {})):
+        lines.append(f"    - every activity or condition: {describe(constraints['default'])}.")
+    for activity_type, rules in constraints.get("activity_types", {}).items():
+        if describe(rules):
+            lines.append(f'    - "{activity_type}": {describe(rules)}.')
+    if not lines:
+        return ""
+    return ("    **Role constraints** per activity type (on top of the role definitions above; an "
+            "activity type's own constraint on a role replaces the one for every activity):\n"
+            + "\n".join(lines))
+
+
+def build_srl_prompt(examples_path: Optional[str] = None, constraints_path: Optional[str] = None) -> str:
+    """The SRL annotation instructions, with the closed vocabularies of data_type.py, the role
+    constraints of the file data_type.role_constraints_path() picks and the few-shot examples
+    of the file srl_examples_path() picks filled in."""
     return _prompt_conversational_srl_annotation_template.substitute(
         emotion_values=quoted_values(EmotionLabel),
         factuality_values=quoted_values(Factuality),
@@ -109,6 +143,7 @@ def build_srl_prompt(examples_path: Optional[str] = None) -> str:
         result_type_values=quoted_values(ResultType),
         temporal_type_values=quoted_values(TemporalType),
         recurrence_pattern_values=quoted_values(RecurrencePattern),
+        role_constraints=format_role_constraints(load_role_constraints(constraints_path)),
         examples=format_srl_examples(load_srl_examples(examples_path)),
     )
 
