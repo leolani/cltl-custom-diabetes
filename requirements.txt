@@ -1,4 +1,4 @@
-.[service]
+#.[service]
 openai
 emissor @ git+https://github.com/leolani/emissor.git@ref_scenarios
 cltl.combot[external] @ git+https://github.com/leolani/cltl-combot.git@ref_scenarios

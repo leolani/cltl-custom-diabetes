@@ -1,4 +1,8 @@
+import json
+import os
+from pathlib import Path
 from string import Template
+from typing import Optional
 
 from data_type import (
     ActivityType,
@@ -53,186 +57,50 @@ _prompt_conversational_srl_annotation_template = Template('''You are annotating 
     Do not output any other text than the JSON array.
 
     <start of examples>
-    Example 1:
-        Input: {"chat": 6, "human": "Jan", "date": "2010,Dec,13", "turn": 1, "speaker": "Jan", "utterance": "I've been noticing tingling in my feet lately. Is this something common with Type 2 Diabetes?"}
-        Output: [
-                    {
-                        "perspective": {"emotion": "nervousness", "factuality": "expect", "certainty": "uncertain"},
-                        "activity": {"value": "tingling in my feet", "offset": 19, "length": 19, "type": "physical condition", "activity_id": "chat6.1"},
-                        "agent": [], "patient": [], "agent_patient": [],
-                        "experiencer": [{"value": "I", "type": "person", "offset": 0, "length": 1}],
-                        "participant": [], "qualification": [],
-                        "instrument": [],
-                        "location": [{"value": "in my feet", "type": "body_part", "offset": 28, "length": 10}],
-                        "result": [],
-                        "time": [{"value": "lately", "offset": 39, "length": 6}],
-                        "time_resolved": [{"time_expression": "lately", "temporal_type": "range", "absolute_date": null, "date_range_start": "2010-12-06", "date_range_end": "2010-12-13", "recurrence_pattern": null}]
-                    }
-                ]
-
-    Example 2 (turn 2 continues the conversation from Example 1; the first Input line below is the PRIOR turn, given only as context — turn 1 is not re-annotated here. Turn 2 refers back to the activity introduced in turn 1 using the pronoun "it" — reuse its activity_id "chat6.1" and its type "physical condition"):
-        Input: {"chat": 6, "human": "Jan", "date": "2010,Dec,13", "turn": 1, "speaker": "Jan", "utterance": "I've been noticing tingling in my feet lately. Is this something common with Type 2 Diabetes?"}
-        Input: {"chat": 6, "human": "Jan", "date": "2010,Dec,13", "turn": 2, "speaker": "Jan", "utterance": "I think it has actually gotten worse over the past week, especially in my toes."}
-        Output: [
-                    {
-                        "perspective": {"emotion": "disappointment", "factuality": "confirm", "certainty": "certain"},
-                        "activity": {"value": "it", "offset": 8, "length": 2, "type": "physical condition", "activity_id": "chat6.1"},
-                        "agent": [], "patient": [], "agent_patient": [],
-                        "experiencer": [{"value": "I", "type": "person", "offset": 0, "length": 1}],
-                        "participant": [], "qualification": [],
-                        "instrument": [],
-                        "location": [{"value": "toes", "type": "body_part", "offset": 74, "length": 4}],
-                        "result": [],
-                        "time": [{"value": "the past week", "offset": 42, "length": 13}],
-                        "time_resolved": [{"time_expression": "the past week", "temporal_type": "range", "absolute_date": null, "date_range_start": "2010-12-06", "date_range_end": "2010-12-13", "recurrence_pattern": null}]
-                    }
-                ]
-
-    Example 3 (further continuation of the chat6 conversation; only turn 4, the MOST RECENT message, is annotated below — turns 1-3 are prior context. Turn 4 is an elliptical answer to turn 3's question and contains no word or phrase referring back to the activity itself, so the reference is bare — activity_id only, no value/offset/length/type):
-        Input: {"chat": 6, "human": "Jan", "date": "2010,Dec,13", "turn": 1, "speaker": "Jan", "utterance": "I've been noticing tingling in my feet lately. Is this something common with Type 2 Diabetes?"}
-        Input: {"chat": 6, "human": "Jan", "date": "2010,Dec,13", "turn": 2, "speaker": "Jan", "utterance": "I think it has actually gotten worse over the past week, especially in my toes."}
-        Input: {"chat": 6, "human": "Jan", "date": "2010,Dec,13", "turn": 3, "speaker": "agent", "utterance": "Does it happen mostly at night?"}
-        Input: {"chat": 6, "human": "Jan", "date": "2010,Dec,13", "turn": 4, "speaker": "Jan", "utterance": "Mostly in the evenings, especially after standing a lot."}
-        Output: [
-                    {
-                        "perspective": {"emotion": "neutral", "factuality": "confirm", "certainty": "certain"},
-                        "activity": {"activity_id": "chat6.1"},
-                        "agent": [], "patient": [], "agent_patient": [], "experiencer": [], "participant": [], "qualification": [], "instrument": [],
-                        "location": [], "result": [],
-                        "time": [{"value": "the evenings", "offset": 10, "length": 12}],
-                        "time_resolved": []
-                    }
-                ]
-
-    Example 4 (agent_patient: "I" both performs the cycling and is the one moving — a single self-affecting participant, not separate agent and patient):
-        Input: {"chat": 9, "human": "Ingrid", "date": "2013,May,02", "turn": 1, "speaker": "Ingrid", "utterance": "I go cycling every morning."}
-        Output: [
-                    {
-                        "perspective": {"emotion": "neutral", "factuality": "confirm", "certainty": "certain"},
-                        "activity": {"value": "cycling", "offset": 5, "length": 7, "type": "exercise", "activity_id": "chat9.1"},
-                        "agent": [], "patient": [],
-                        "agent_patient": [{"value": "I", "type": "person", "offset": 0, "length": 1}],
-                        "experiencer": [], "participant": [], "qualification": [], "instrument": [], "location": [], "result": [],
-                        "time": [{"value": "every morning", "offset": 13, "length": 13}],
-                        "time_resolved": [{"time_expression": "every morning", "temporal_type": "recurring", "absolute_date": null, "date_range_start": null, "date_range_end": null, "recurrence_pattern": "daily"}]
-                    }
-                ]
-
-    Example 5 (only turn 2, the MOST RECENT message, is annotated below — turn 1 is prior context):
-        Input: {"chat": 7, "human": "Fatima", "date": "2012,Jan,31", "turn": 1, "speaker": "agent", "utterance": "Fatima, I understand that you've been managing your Type 2 Diabetes for quite some time now. Can you tell me more about your current medication regimen?"}
-        Input: {"chat": 7, "human": "Fatima", "date": "2012,Jan,31", "turn": 2, "speaker": "Fatima", "utterance": "I take metformin tablets twice daily, and also an evening insulin injection. Besides, I take a daily aspirin for heart health, as advised by my doctor."}
-        Output: [
-                    {
-                        "perspective": {"emotion": "neutral", "factuality": "confirm", "certainty": "certain"},
-                        "activity": {"value": "take", "offset": 2, "length": 4, "type": "take_medicine", "activity_id": "chat7.1"},
-                        "instrument": [{"value": "metformin tablets", "offset": 7, "length": 17, "type": "substance", "activity_id": "chat7.1"}],
-                        "agent_patient": [{"value": "I", "type": "person", "offset": 0, "length": 1}],
-                        "patient": [], "agent": [], "experiencer": [], "participant": [], "qualification": [], "location": [], "result": [],
-                        "time": [{"value": "twice daily", "offset": 25, "length": 11}],
-                        "time_resolved": [{"time_expression": "twice daily", "temporal_type": "recurring", "absolute_date": null, "date_range_start": null, "date_range_end": null, "recurrence_pattern": "daily"}]
-                    },
-                    {
-                        "perspective": {"emotion": "neutral", "factuality": "confirm", "certainty": "certain"},
-                        "activity": {"value": "insulin injection", "offset": 58, "length": 17, "type": "take_medicine", "activity_id": "chat7.2"},
-                        "agent_patient": [{"value": "I", "type": "person", "offset": 0, "length": 1}],
-                        "instrument": [{"value": "insulin", "offset": 58, "length": 7, "type": "substance"}],
-                        "agent": [], "patient": [], "experiencer": [], "participant": [], "qualification": [], "location": [], "result": [],
-                        "time": [{"value": "evening", "offset": 50, "length": 7}],
-                        "time_resolved": []
-                    },
-                    {
-                        "perspective": {"emotion": "neutral", "factuality": "confirm", "certainty": "certain"},
-                        "activity": {"value": "take", "offset": 88, "length": 4, "type": "take_medicine", "activity_id": "chat7.3"},
-                        "instrument": [{"value": "aspirin", "offset": 101, "length": 7, "type": "substance"}],
-                        "agent_patient": [{"value": "I", "type": "person", "offset": 86, "length": 1}],
-                        "patient": [], "agent": [], "experiencer": [], "participant": [], "qualification": [],"location": [],
-                        "result": [{"value": "heart health", "type": "goal", "offset": 113, "length": 12}],
-                        "time": [{"value": "daily", "offset": 95, "length": 5}],
-                        "time_resolved": []
-                    }
-                ]
-
-    Example 6 (only turn 4, the MOST RECENT message, is annotated below; turn 2's food items are ignored because they belong to an earlier turn; "weight gain" and "dizziness" are conditions Fatima experiences, not actions she controls, so the participant role is experiencer, not agent):
-        Input: {"chat": 8, "human": "Fatima", "date": "2012,Jan,31", "turn": 1, "speaker": "agent", "utterance": "What did you eat yesterday"}
-        Input: {"chat": 8, "human": "Fatima", "date": "2012,Jan,31", "turn": 2, "speaker": "Fatima", "utterance": "Yes, for lunch, I had grilled chicken with salad, and for dinner, I cooked a fish with some steamed vegetables."}
-        Input: {"chat": 8, "human": "Fatima", "date": "2012,Jan,31", "turn": 3, "speaker": "agent", "utterance": "Any other worries?"}
-        Input: {"chat": 8, "human": "Fatima", "date": "2012,Jan,31", "turn": 4, "speaker": "Fatima", "utterance": "I do have some concerns about the side effects of my medications, especially the insulin injection. I've been experiencing some weight gain and occasional dizziness. I'm not sure if these are common side effects or if I should discuss them with my doctor."}
-        Output: [
-                    {
-                        "perspective": {"emotion": "nervousness", "factuality": "confirm", "certainty": "uncertain"},
-                        "activity": {"value": "weight gain", "offset": 128, "length": 11, "type": "physical condition", "activity_id": "chat8.1"},
-                        "agent": [], "patient": [], "agent_patient": [],
-                        "experiencer": [{"value": "I", "type": "person", "offset": 100, "length": 1}],
-                        "participant": [], "qualification": [],
-                        "instrument": [], "location": [], "result": [], "time": [],
-                        "time_resolved": []
-                    },
-                    {
-                        "perspective": {"emotion": "nervousness", "factuality": "confirm", "certainty": "uncertain"},
-                        "activity": {"value": "dizziness", "offset": 155, "length": 9, "type": "physical condition", "activity_id": "chat8.2"},
-                        "agent": [], "patient": [], "agent_patient": [],
-                        "experiencer": [{"value": "I", "type": "person", "offset": 100, "length": 1}],
-                        "participant": [], "qualification": [],
-                        "instrument": [], "location": [], "result": [],
-                        "time": [{"value": "occasional", "offset": 144, "length": 10}],
-                        "time_resolved": []
-                    }
-                ]
-
-    Example 7 (qualification and participant: "high" qualifies the blood sugar levels themselves, not a participant, so it is qualification, not a role on a person; "my sister" is present but neither controls the activity nor undergoes its change of state, so she is participant, not agent/patient/agent_patient):
-        Input: {"chat": 10, "human": "Julia", "date": "2014,Mar,02", "turn": 1, "speaker": "Julia", "utterance": "My blood sugar levels have been high lately, and my sister was there when I checked them."}
-        Output: [
-                    {
-                        "perspective": {"emotion": "nervousness", "factuality": "confirm", "certainty": "certain"},
-                        "activity": {"value": "blood sugar levels", "offset": 3, "length": 18, "type": "measurement", "activity_id": "chat10.1"},
-                        "agent": [], "patient": [], "agent_patient": [],
-                        "experiencer": [{"value": "My", "type": "person", "offset": 0, "length": 2}],
-                        "participant": [{"value": "my sister", "type": "person", "offset": 49, "length": 9}],
-                        "qualification": [{"value": "high", "type": "condition", "offset": 32, "length": 4}],
-                        "instrument": [], "location": [], "result": [],
-                        "time": [{"value": "lately", "offset": 37, "length": 6}],
-                        "time_resolved": []
-                    }
-                ]
-
-    Example 8 (sleep: "I" both goes to sleep and is the one sleeping, a self-affecting action, so agent_patient, not agent/patient; "6 hours" and "wasn't very restful" both qualify the sleep activity itself, so qualification, not a role on a person):
-        Input: {"chat": 11, "human": "Sam", "date": "2015,Jun,10", "turn": 1, "speaker": "Sam", "utterance": "I slept about 6 hours last night, but it wasn't very restful."}
-        Output: [
-                    {
-                        "perspective": {"emotion": "disappointment", "factuality": "confirm", "certainty": "certain"},
-                        "activity": {"value": "slept", "offset": 2, "length": 5, "type": "sleep", "activity_id": "chat11.1"},
-                        "agent": [], "patient": [],
-                        "agent_patient": [{"value": "I", "type": "person", "offset": 0, "length": 1}],
-                        "experiencer": [], "participant": [],
-                        "qualification": [
-                            {"value": "6 hours", "type": "other", "offset": 14, "length": 7},
-                            {"value": "wasn't very restful", "type": "other", "offset": 41, "length": 19}
-                        ],
-                        "instrument": [], "location": [], "result": [],
-                        "time": [{"value": "last night", "offset": 22, "length": 10}],
-                        "time_resolved": [{"time_expression": "last night", "temporal_type": "point", "absolute_date": "2015-06-09", "date_range_start": null, "date_range_end": null, "recurrence_pattern": null}]
-                    }
-                ]
-
-    Example 9 (duration vs. time: "for 20 minutes" says how LONG the walk lasted, so it is a qualification of the "walked" activity, NOT a time role, even though it is phrased with a time span; "today" says WHEN the walk happened, so that one -- and only that one -- is the time role):
-        Input: {"chat": 12, "human": "Leo", "date": "2016,Apr,03", "turn": 1, "speaker": "Leo", "utterance": "I walked for 20 minutes today"}
-        Output: [
-                    {
-                        "perspective": {"emotion": "neutral", "factuality": "confirm", "certainty": "certain"},
-                        "activity": {"value": "walked", "offset": 2, "length": 6, "type": "exercise", "activity_id": "chat12.1"},
-                        "agent": [], "patient": [],
-                        "agent_patient": [{"value": "I", "type": "person", "offset": 0, "length": 1}],
-                        "experiencer": [], "participant": [],
-                        "qualification": [{"value": "20 minutes", "type": "other", "offset": 13, "length": 10}],
-                        "instrument": [], "location": [], "result": [],
-                        "time": [{"value": "today", "offset": 24, "length": 5}],
-                        "time_resolved": [{"time_expression": "today", "temporal_type": "point", "absolute_date": "2016-04-03", "date_range_start": null, "date_range_end": null, "recurrence_pattern": null}]
-                    }
-                ]
+$examples
     <end of examples>
     ''')
 
-prompt_conversational_srl_annotation = _prompt_conversational_srl_annotation_template.substitute(
+# The few-shot examples live in a JSON file of their own, so that they can be changed without
+# touching the instructions above. Another file is used by pointing the SRL_EXAMPLES_FILE
+# environment variable at it, or by passing examples_path to build_srl_prompt() /
+# LLM_EventExtraction(examples_path=...).
+DEFAULT_SRL_EXAMPLES_FILE = Path(__file__).with_name("srl_few_shot_examples.json")
+SRL_EXAMPLES_ENV = "SRL_EXAMPLES_FILE"
+
+
+def srl_examples_path(examples_path: Optional[str] = None) -> Path:
+    """The examples file to use: `examples_path` if given, else $SRL_EXAMPLES_FILE, else
+    DEFAULT_SRL_EXAMPLES_FILE."""
+    return Path(examples_path or os.environ.get(SRL_EXAMPLES_ENV) or DEFAULT_SRL_EXAMPLES_FILE)
+
+
+def load_srl_examples(examples_path: Optional[str] = None) -> list:
+    """The examples in the file srl_examples_path() picks: a list of {"note", "input", "output"},
+    where "input" is the list of turns (the last one is annotated, the earlier ones are prior
+    context) and "output" the annotation entries for that last turn."""
+    with open(srl_examples_path(examples_path), encoding="utf-8") as f:
+        return json.load(f)["examples"]
+
+
+def format_srl_examples(examples: list) -> str:
+    """The examples as the prompt shows them: one Input line per turn and the Output array,
+    one annotation entry per line."""
+    blocks = []
+    for number, example in enumerate(examples, 1):
+        note = example.get("note")
+        lines = [f"    Example {number}" + (f" ({note})" if note else "") + ":"]
+        lines += [f"        Input: {json.dumps(turn, ensure_ascii=False)}" for turn in example["input"]]
+        entries = ",\n".join(f"            {json.dumps(entry, ensure_ascii=False)}" for entry in example["output"])
+        lines.append(f"        Output: [\n{entries}\n        ]")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def build_srl_prompt(examples_path: Optional[str] = None) -> str:
+    """The SRL annotation instructions, with the closed vocabularies of data_type.py and the
+    few-shot examples of the file srl_examples_path() picks filled in."""
+    return _prompt_conversational_srl_annotation_template.substitute(
         emotion_values=quoted_values(EmotionLabel),
         factuality_values=quoted_values(Factuality),
         certainty_values=quoted_values(Certainty),
@@ -241,4 +109,9 @@ prompt_conversational_srl_annotation = _prompt_conversational_srl_annotation_tem
         result_type_values=quoted_values(ResultType),
         temporal_type_values=quoted_values(TemporalType),
         recurrence_pattern_values=quoted_values(RecurrencePattern),
-)
+        examples=format_srl_examples(load_srl_examples(examples_path)),
+    )
+
+
+# The prompt with the examples file in use when this module was imported.
+prompt_conversational_srl_annotation = build_srl_prompt()

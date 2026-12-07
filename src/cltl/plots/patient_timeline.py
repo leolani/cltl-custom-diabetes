@@ -100,7 +100,7 @@ def timeline_query(human: str) -> str:
             { ?id gaf:denotedIn ?own_utterance .
               ?own_utterance grasp:wasAttributedTo ?speaker .
               FILTER(LCASE(REPLACE(STR(?speaker), "^.*/", "")) = "%(name)s") }
-            OPTIONAL { ?id rdfs:label ?label . }
+            OPTIONAL { ?id rdfs:label ?label . FILTER(!STRENDS(STR(?id), CONCAT("/", STR(?label)))) }
             OPTIONAL { ?id ?time_p ?time . FILTER(STRSTARTS(STR(?time_p), "%(n2mu)stime/")) }
             OPTIONAL { ?id gaf:denotedIn ?utterance .
                        ?utterance sem:hasBeginTimeStamp ?said . FILTER(isLiteral(?said)) }

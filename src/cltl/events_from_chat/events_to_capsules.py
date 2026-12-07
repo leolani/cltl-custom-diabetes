@@ -380,10 +380,12 @@ def get_triples_with_types_and_activity_id(event, utterance_time: date, speaker=
         return triples
 
     # A bare reference entry (a later mention with no phrase of its own, just attaching more
-    # role info to an activity introduced earlier) has no "value" here; fall back to the
-    # activity_id itself as the subject label since this function has no cross-turn state to
-    # look up the phrase that originally introduced it.
-    subject = activity.get('value') or activity_id
+    # role info to an activity introduced earlier) has no "value" here. The caller then passes
+    # the phrase that introduced the activity as "label" (see
+    # get_capsule_with_event_details_from_turn_with_activity_id()). Only without one does the
+    # activity_id become the label, which gives the activity a second rdfs:label next to its
+    # real one.
+    subject = activity.get('value') or activity.get('label') or activity_id
     subject_uri = "http://cltl.nl/leolani/n2mu/" + activity_id
     activity_type = ["activity"]
     if activity.get('type'):
@@ -632,7 +634,13 @@ def _prepare_perspective_for_brain(perspective):
 ## utterance text via get_utterance_perspective/emotion_detector: it's the same annotation the
 ## rest of the entry's triples come from, and there is no emotion_detector parameter here
 ## because nothing in this function calls into it anymore.
-def get_capsule_with_event_details_from_turn_with_activity_id (turn_data):
+def get_capsule_with_event_details_from_turn_with_activity_id (turn_data, known_labels=None):
+    """One capsule per activity in `turn_data`. `known_labels` (activity_id -> the phrase that
+    introduced it), kept by the caller across the turns of one conversation, gives a bare
+    reference to an earlier activity that activity's phrase as its label instead of its id; it is
+    updated with every phrase in this turn."""
+    if known_labels is None:
+        known_labels = {}
     turn = turn_data['Input']
     event_data_list = turn_data['Output']
     chat_id = turn_data['chat']
@@ -649,6 +657,10 @@ def get_capsule_with_event_details_from_turn_with_activity_id (turn_data):
         activity_id = activity.get('activity_id')
         if not activity_id:
             continue
+        if activity.get('value'):
+            known_labels[activity_id] = activity['value']
+        elif not activity.get('label') and activity_id in known_labels:
+            event_data = {**event_data, 'activity': {**activity, 'label': known_labels[activity_id]}}
         triples = get_triples_with_types_and_activity_id(event_data, chat_date, speaker=speaker, other=other)
         offset = "0-"+str(len(turn["utterance"]))
         perspective_value = _prepare_perspective_for_brain(event_data.get('perspective'))

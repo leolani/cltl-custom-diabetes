@@ -192,13 +192,17 @@ class LLM_EventExtraction:
     def __init__(self, timeout: float = DEFAULT_TIMEOUT, api_key: Optional[str] = None,
                  base_url: Optional[str] = None, model: str = DEFAULT_MODEL,
                  tool_calls: bool = True, history_turns: Optional[int] = None,
-                 temperature: Optional[float] = None, extra_rules: bool = False):
+                 temperature: Optional[float] = None, extra_rules: bool = False,
+                 examples_path: Optional[str] = None):
         """
         :param temperature: sampling temperature of the extraction calls; None leaves the
             server's default. 0 makes a local server (llama-server samples at ~0.8 by default)
             give the same extraction for the same input.
         :param extra_rules: append EXTRA_RULES to the extraction instructions, for a model that
             needs them spelled out (a local one).
+        :param examples_path: a JSON file of few-shot examples to put in the instructions, in
+            the shape of srl_few_shot_examples.json. None uses $SRL_EXAMPLES_FILE if set, else
+            srl_few_shot_examples.json (see prompts.srl_examples_path()).
         :param api_key, base_url: another OpenAI-compatible server, such as llama.cpp's
             llama-server (base_url "http://localhost:8080/v1"), and its key. Default:
             OPENAI_API_KEY and OpenAI itself.
@@ -226,7 +230,7 @@ class LLM_EventExtraction:
         self._history_turns = history_turns
         self._sampling = {} if temperature is None else {"temperature": temperature}
         self._history = []
-        instructions = prompts.prompt_conversational_srl_annotation + (EXTRA_RULES if extra_rules else "")
+        instructions = prompts.build_srl_prompt(examples_path) + (EXTRA_RULES if extra_rules else "")
         self._instruct = [{"role": "system", "content": instructions}]
         self._known_activities = {}
 

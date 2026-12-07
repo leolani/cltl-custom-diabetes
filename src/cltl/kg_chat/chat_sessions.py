@@ -809,6 +809,14 @@ class KgChatSession(ChatSession):
         # populate_ekg_from_annotations' capsule building (events_to_capsules.py) reads them as
         # plain dicts (event_data.get(...)), so dump them first.
         pushable_entry = {**entry, "Output": [extraction.model_dump(mode="json") for extraction in entry["Output"]]}
+        # A phrase-less reference to an activity from an earlier turn: this push has only this
+        # turn, so give it the phrase that introduced the activity as its label. Otherwise the
+        # graph gets its activity_id ("chat<N>.<M>") as a second rdfs:label.
+        for extraction in pushable_entry["Output"]:
+            activity = extraction.get("activity") or {}
+            uri = "http://cltl.nl/leolani/n2mu/" + (activity.get("activity_id") or "")
+            if activity.get("activity_id") and not activity.get("value") and uri in self._subject_labels:
+                activity["label"] = self._subject_labels[uri]
 
         # Log what event extraction produced for this turn
         extraction_dir = Path(self.log_dir).parent / "extraction_logs"

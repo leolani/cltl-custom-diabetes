@@ -964,8 +964,11 @@ class ChatWindow:
         if selected:
             if selected not in self._known_subject_uris:
                 self._known_subject_uris.insert(0, selected)
-            # Prefer the subject's own rdfs:label (present among its triples) over a raw URI.
-            label = next((o for p, o in payload["triples"] if p == LABEL_PREDICATE), None)
+            # Prefer the subject's own rdfs:label (present among its triples) over a raw URI. An
+            # activity can also carry its own id as a label (a later, phrase-less reference to it
+            # was pushed with the id as its label), so a label equal to the id is skipped.
+            label = next((o for p, o in payload["triples"]
+                          if p == LABEL_PREDICATE and o != _local_name(selected)), None)
             self._subject_labels[selected] = label or self._subject_labels.get(selected) or _local_name(selected)
             self._selected_subject_uri = selected
             self._render_graph(self._subject_labels[selected], selected, payload["triples"])
@@ -984,12 +987,17 @@ class ChatWindow:
     def _refresh_activity_combo(self):
         """Sync the activity dropdown's entries/selection to _known_subject_uris/_subject_labels,
         and enable/disable the Open-in-GraphDB button to match whether anything is selected."""
-        self.activity_combo["values"] = [
-            self._subject_labels.get(uri, _local_name(uri)) for uri in self._known_subject_uris
-        ]
+        self.activity_combo["values"] = [self._display_label(uri) for uri in self._known_subject_uris]
         if self._selected_subject_uri in self._known_subject_uris:
             self.activity_combo.current(self._known_subject_uris.index(self._selected_subject_uri))
         self.open_graph_button.configure(state="normal" if self._selected_subject_uri else "disabled")
+
+    def _display_label(self, uri):
+        """An activity's label with its unique id, e.g. "headache (chat1796648859.1)": two
+        activities can have the same label. Just the id when it has no label of its own."""
+        activity_id = _local_name(uri)
+        label = self._subject_labels.get(uri)
+        return f"{label} ({activity_id})" if label and label != activity_id else activity_id
 
     def _on_canvas_resize(self, event=None):
         """<Configure> handler: the graph pane was resized (dragging the PanedWindow's sash, or
@@ -1134,6 +1142,13 @@ class ChatWindow:
             cx, cy, text=_truncate(center_label, 40), fill=GRAPH_NODE_TEXT,
             font=("Helvetica", center_font, "bold"), width=center_r * 1.9, justify="center",
         )
+        # The activity's unique id, below the center node's label: the label alone can be the
+        # same for several activities.
+        if center_uri and _local_name(center_uri) != center_label:
+            canvas.create_text(
+                cx, cy + center_r + 4, text=_local_name(center_uri), anchor="n",
+                fill=GRAPH_EDGE_LABEL_COLOR, font=("Helvetica", edge_font),
+            )
 
         if not drawable_triples:
             canvas.create_text(

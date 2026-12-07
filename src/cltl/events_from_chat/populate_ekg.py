@@ -65,10 +65,12 @@ def get_scenarios_from_srl_annotations(annotated_conversations):
                                 "region": location['region'],
                                 "city": location['city']}
             capsules = []
+            known_labels = {}  # activity_id -> its phrase, for bare references in later turns
             for turn in conversation:
                 ### activities and conditions are identified by activity_id per conversation
                 ### because there can be multiple activities in the same turn, we get a list of capsules
-                turn_capsules = events_to_capsules.get_capsule_with_event_details_from_turn_with_activity_id(turn_data=turn)
+                turn_capsules = events_to_capsules.get_capsule_with_event_details_from_turn_with_activity_id(
+                    turn_data=turn, known_labels=known_labels)
                 if turn_capsules:
                     capsules.extend(turn_capsules)
             if capsules:
