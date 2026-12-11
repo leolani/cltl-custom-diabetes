@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 from typing import Optional
 
 from cltl.combot.infra.container import InfraContainer
@@ -85,6 +86,19 @@ class DiabetesContainer(InfraContainer):
         _configure_llm(config)
 
         chat_sessions.CURRENT_DATE = config.get("current_date") if "current_date" in config else ""
+
+        if _str(config, "conversation") == "baseline":
+            # The LLM baseline: no knowledge graph, memory or intents; triples go to files.
+            from cltl.baseline import llm_baseline
+            out_dir = str(Path(config.get("log_dir")) / "baseline")
+            period_days = int(_str(config, "baseline_period_days") or llm_baseline.DEFAULT_PERIOD_DAYS)
+            max_turns = int(_str(config, "baseline_max_turns") or llm_baseline.DEFAULT_MAX_HUMAN_TURNS)
+            logger.info("Conversation: LLM baseline over the last %s days (at most %s turns), output in %s",
+                        period_days, max_turns, out_dir)
+            return llm_baseline.BaselineConversationFactory(
+                out_dir=out_dir,
+                model=config.get("model") if "model" in config and config.get("model") else None,
+                period_days=period_days, max_human_turns=max_turns)
 
         return CatchUpConversationFactory(
             kg_address=kg_address,

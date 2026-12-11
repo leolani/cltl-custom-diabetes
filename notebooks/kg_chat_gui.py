@@ -725,6 +725,14 @@ class ChatWindow:
             pass  # the timeline is being drawn already
         elif self._timeline_visible:
             self._refresh_timeline()
+        if getattr(self.session, "finished", False):
+            # A session that ends the conversation itself (cltl.baseline.llm_baseline's
+            # BaselineConversation): no more input, only Quit.
+            self._busy = False
+            self.send_button.configure(state="disabled")
+            self.entry.configure(state="disabled")
+            self.status_label.configure(text="The conversation has ended -- press Quit to close the window.")
+            return
         self._ready_for_input()
 
     def _show_memory(self) -> bool:

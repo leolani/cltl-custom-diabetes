@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 from cltl.kg_chat import catch_up_from_kg as catch_up
+from cltl.kg_chat.triple_log import TripleFileWriter
 from cltl.kg_chat.chat_sessions import (DEFAULT_MODEL, KgIntentChatSession,
                                         openai_agent, now)
 
@@ -37,8 +38,12 @@ class NameFirstCatchUpSession:
     def __init__(self, kg_address: str, brain, chat: int, intents_dir: Optional[str] = None,
                  log_dir: str = "kg_logs", current_date: Optional[datetime] = None,
                  fallback_gap_days: int = 7, model: str = DEFAULT_MODEL,
-                 answer_questions: bool = True):
+                 answer_questions: bool = True, triple_log_dir: Optional[str] = "catchup_logs"):
+        """`triple_log_dir`: the SRL and the triples pushed to the knowledge graph are also
+        written there, in the same files as the LLM baseline's (cltl.kg_chat.triple_log); None
+        writes nothing."""
         self.kg_address = kg_address
+        self.triple_log_dir = triple_log_dir
         self.brain = brain
         self.chat = chat
         self.intents_dir = intents_dir
@@ -69,7 +74,9 @@ class NameFirstCatchUpSession:
 
     def say(self, utterance: str) -> str:
         if self.session is not None:
-            return self.session.say(utterance)
+            reply = self.session.say(utterance)
+            self._save_turns()
+            return reply
 
         self._add_turn(self.human, utterance)
         name = catch_up.name_in_utterance(utterance, self.known_humans, model=self.model)
@@ -147,12 +154,22 @@ class NameFirstCatchUpSession:
                                                 last_topics=self.last_topics,
                                                 first_meeting=first_meeting)
         session.open_with(opening)
+        if self.triple_log_dir:
+            session.triple_log = TripleFileWriter(self.triple_log_dir, self.chat, name, label="catchup")
 
         self.session = session
+        self._save_turns()
         # Last: the GUI shows the timeline as soon as this is set.
         self.last_conversation_date = memory["last_conversation_date"]
 
         return opening
+
+    def _save_turns(self):
+        """The turns so far (the name question included) next to the triple log, after every
+        reply: the GUI has no close() to call."""
+        triple_log = getattr(self.session, "triple_log", None)
+        if triple_log is not None:
+            triple_log.save_turns(self.turns)
 
     def _add_turn(self, speaker: str, utterance: str) -> Dict:
         turn = {"chat": self.chat, "human": self.human, "date": self.date,

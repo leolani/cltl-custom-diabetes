@@ -499,6 +499,10 @@ class KgChatSession(ChatSession):
         self.context_id = context_id
         # This chat's own context only needs to go to the graph with the first push.
         self._context_pushed = False
+        # Optional cltl.kg_chat.triple_log.TripleFileWriter: every entry pushed to the graph is
+        # also written to its files (SRL + triples), in the same format as the LLM baseline's
+        # (cltl.baseline.llm_baseline), so the two can be compared. Set after construction.
+        self.triple_log = None
         # Optional callable(subject_uri, activity_type_local_name) -- called exactly once per
         # genuinely NEW activity_id (see _annotate_and_push()'s own "is_new" check), the first
         # time it's ever seen a recognized type, never again on a later turn that just adds
@@ -840,7 +844,18 @@ class KgChatSession(ChatSession):
         )
         self._context_pushed = True
         self.kg_pushes.append(summary)
+        self._log_triples(pushable_entry)
         return summary, subject_uris, triples_pushed
+
+    def _log_triples(self, entry: dict):
+        """Write a pushed entry to self.triple_log, if there is one; a failure there is logged
+        and never breaks the turn."""
+        if self.triple_log is None:
+            return
+        try:
+            self.triple_log.add(entry)
+        except Exception as e:
+            print(f"[triple_log] could not write turn {entry.get('Input', {}).get('turn')}: {e}")
 
     def _is_gap_eligible_type(self, subject_uri) -> bool:
         """True if `subject_uri` may be used for gap-finding -- see self.gap_activity_types/
@@ -1040,6 +1055,7 @@ class KgChatSession(ChatSession):
         )
         self._context_pushed = True
         self.kg_pushes.append(summary)
+        self._log_triples(entry)
         self.last_subject_uris = [gap["subject"]]
         triples_pushed = [{"subject": activity_id, "predicate": role_name, "object": role_value}]
         return summary, triples_pushed

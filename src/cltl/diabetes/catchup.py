@@ -34,6 +34,7 @@ from cltl.diabetes import place
 from cltl.diabetes.api import Conversation, ConversationFactory, Reply
 from cltl.kg_chat import llm_backend
 from cltl.kg_chat.graphdb_links import graphdb_visualization_url
+from cltl.kg_chat.triple_log import TripleFileWriter
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,10 @@ class CatchUpConversation(Conversation):
             # perceptions of the scenario (see DiabetesService._add_context).
             context_id=scenario_id,
         )
+        # Everything pushed to the knowledge graph is also written to <log_dir>/catchup, in the
+        # same files as the LLM baseline writes to <log_dir>/baseline (cltl.kg_chat.triple_log).
+        self.session.triple_log = TripleFileWriter(str(log_dir / "catchup"), self.session.chat, human,
+                                                   label="catchup")
 
     def open(self) -> Optional[str]:
         """The introduction, which also settles where the human is (see
@@ -217,6 +222,10 @@ class CatchUpConversation(Conversation):
             return
 
         self._chat_sessions.save_turns(self.session.turns, str(self._turns_path()))
+        triple_log = self.session.triple_log
+        triple_log.save_turns(self.session.turns)
+        logger.info("Catch-up: %s triples from %s activities in %s*", triple_log.triple_count(),
+                    len(triple_log.capsules), triple_log.base)
         self._catch_up.save_intent_log(self.session, self.tracker, self.catch_up_topics,
                                        self.current_date, self.last_conversation_date,
                                        log_dir=str(self._log_dir / "intents_log"))
