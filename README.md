@@ -24,10 +24,16 @@ not pushed to the graph.
 
 The UI of cltl-kg-driven-chat is not used; the platform's chat UI is.
 
-## How it attaches to the platform
+For comparison, the module also has an **LLM baseline** (`conversation:
+baseline`, see [The LLM baseline](#the-llm-baseline)): a plain LLM coach with no
+knowledge graph, no memory of earlier conversations and no intents. Both
+variants write the triples they extract to files in the same format, see
+[Triple logs](#triple-logs-of-both-variants).
 
-Like `cltl-custom-leoric`, this module only subscribes and publishes on the
-event bus. Nothing in the platform setup changes.
+## How it attaches to the Leolani platform
+
+This module can subscribe and publishe on the
+event bus.
 
 | Topic | Direction | Used for |
 |---|---|---|
@@ -40,7 +46,9 @@ the first utterance in a scenario (e.g. the "yes" to the platform's greeting)
 opens the conversation with the catch-up message. That first utterance is not
 answered separately. With `open_on: scenario`, the catch-up message is sent as
 soon as the scenario starts. When the scenario stops, the turns and the intent
-log are written to `logs/{chat_logs,intents_log}`.
+log are written to `logs/{chat_logs,intents_log}`. The extracted triples are
+written to `logs/catchup` as the conversation goes, see
+[Triple logs](#triple-logs-of-both-variants).
 
 Tenancy works as for any other client stack: the module binds the routing keys
 of `CLTL_TENANT` and copies the tenant of each incoming event onto its replies.
@@ -57,7 +65,8 @@ both modules would answer every `text_in`.
   `http://localhost:7200/repositories/event_sandbox` (the one the
   kg-driven-chat notebooks use). On first use, the module uploads the
   `n2mu_sem_roles` role hierarchy if it is missing.
-- `OPENAI_API_KEY`, used for event extraction and reply generation.
+- `OPENAI_API_KEY`, used for event extraction and reply generation. Instead of running it with an openAI model, you can also run the module using a local LLAMA_CPP module.
+
 
 ## Configuration
 
@@ -65,6 +74,9 @@ both modules would answer every `text_in`.
 
 | Key | Default | Meaning |
 |---|---|---|
+| `conversation` | `catchup` | `catchup`: the knowledge graph driven catch-up; `baseline`: the LLM baseline |
+| `baseline_period_days` | `7` | Baseline only: the period, in days up to today, to get an idea of the lifestyle of |
+| `baseline_max_turns` | `20` | Baseline only: the conversation ends after this many turns of the human |
 | `human` | `Jan` | The person the agent talks to, as named in the knowledge graph |
 | `use_scenario_speaker` | `False` | Use the speaker name from `ScenarioStarted` instead, when it carries one |
 | `open_on` | `utterance` | `utterance` or `scenario`, see above |
@@ -146,9 +158,114 @@ GraphDB repository is the `KG_ADDRESS` set in each notebook.
 | `kg_chat_session.ipynb` | Events pushed to the KG, follow-up questions from gaps in the KG |
 | `kg_intent_chat.ipynb` | Follow-up questions from `intents/*.json` |
 | `kg_catchup_intent_chat.ipynb` | The catch-up flow that this module runs on the platform |
+| `llm_baseline_chat.ipynb` | The LLM baseline, in the same chat window, without any knowledge graph |
 
-The notebooks write their logs to `notebooks/{chat_logs,intents_log,kg_logs}`.
+The notebooks write their logs to `notebooks/{chat_logs,intents_log,kg_logs}`,
+and the triple logs to `notebooks/catchup_logs` and `notebooks/baseline_logs`.
 `doc/` has the slides that explain the agent (PDF, HTML and PowerPoint).
+
+## The LLM baseline
+
+`src/cltl/baseline/llm_baseline.py` is a baseline for the catch-up
+conversation. It has the same goal, getting an idea of the human's lifestyle
+over a period, and produces the same output: SRL on every turn and the triples
+for the knowledge graph. It does without everything that makes the catch-up
+knowledge driven:
+
+| | Catch-up (`catchup.py`) | Baseline (`llm_baseline.py`) |
+|---|---|---|
+| Knowledge graph | read for memory, written with every turn | not used; triples go to files only |
+| Last conversation | when it was and what was discussed | unknown; opens with a plain greeting |
+| What to ask | catch-up topics from the graph, then the questions in `intents/*.json` | a plain LLM reply, aimed at a fixed list of lifestyle topics |
+| When it ends | when the human stops; once every catch-up topic is saturated it wraps up, but keeps answering | by itself, when every topic is clear for the period, or after `max_human_turns` |
+| SRL types | closed vocabularies of `events_from_chat/data_type.py` | free text chosen by the model |
+| Role constraints | `role_constraints.json` | none |
+| Few-shot examples | `srl_few_shot_examples.json` | none by default (they show the closed vocabularies) |
+
+**The period.** The coach wants an idea of the last `period_days` days (default
+7): meals and snacks, drinks, physical activity, sleep, medication, blood sugar
+measurements, mood and stress, and physical complaints (`DEFAULT_TOPICS`).
+After every human turn, an LLM call reads only this conversation and judges per
+topic whether it is clear what the human did in the period and roughly how
+often. A topic also counts as clear when the human says it did not apply or
+does not want to talk about it. The coach asks about a topic that is still
+unclear. Once every topic is clear, or after `max_human_turns` turns of the
+human (default 20), it thanks the human and ends the conversation.
+
+The same LLM backend is used as for the catch-up (`llm_backend`, OpenAI or a
+local server), for the replies, the coverage check and the SRL. The triples are
+built with the same code the catch-up pushes them with
+(`events_to_capsules.get_capsule_with_event_details_from_turn_with_activity_id`),
+so the two outputs compare one-to-one.
+
+It runs in three ways:
+
+- **On the platform:** set `conversation: baseline` in `[cltl.diabetes]`, with
+  `baseline_period_days` and `baseline_max_turns`. The service still connects
+  to GraphDB at start-up, for the place context of the scenario; the baseline
+  conversation itself never uses it.
+- **In the notebook** `notebooks/llm_baseline_chat.ipynb`: the chat window of
+  `kg_chat_gui.py`, without the graph and timeline panel, so it makes no
+  GraphDB calls. Set `HUMAN`, `PERIOD_DAYS`, `MAX_HUMAN_TURNS` and `TOPICS` in
+  its settings cell. When the conversation ends, the window stops taking input
+  and Quit closes it. The cells after the chat show what became clear per
+  topic, the SRL per turn and the triples.
+- **From the command line**, from the repository root:
+
+  ```bash
+  # Chat in the terminal about the last 7 days; an empty line ends it earlier
+  PYTHONPATH=src python -m cltl.baseline.llm_baseline --human Jan --days 7 --max-turns 20
+
+  # SRL and triples of a conversation logged earlier, e.g. by the catch-up
+  PYTHONPATH=src python -m cltl.baseline.llm_baseline --turns notebooks/chat_logs/chat..._turns_....json
+  ```
+
+  `--backend local` (with `--base-url`, `--tool-calls`) uses a local server,
+  `--out-dir` changes where the output goes (default `logs/baseline`), and
+  `--examples <file>` adds few-shot examples to the SRL prompt. The `--turns`
+  mode annotates the conversation as it is, without generating replies: the
+  baseline SRL of a catch-up conversation, to compare with the catch-up's own.
+
+## Triple logs of both variants
+
+Both variants write the SRL of every turn and the triples built from it to
+files, with the same names and format (`src/cltl/kg_chat/triple_log.py`,
+`TripleFileWriter`). The catch-up writes what it pushed to the knowledge graph,
+right after each push; the baseline writes what it would have pushed.
+
+| | Catch-up | Baseline |
+|---|---|---|
+| On the platform | `<log_dir>/catchup` (`logs/catchup`) | `<log_dir>/baseline` (`logs/baseline`) |
+| Notebooks | `notebooks/catchup_logs` | `notebooks/baseline_logs` |
+| Command line | | `logs/baseline`, or `--out-dir` |
+
+Each conversation gets the files
+`chat<chat id>_<human>_<catchup|baseline>_<timestamp>_*`:
+
+| File | Contents |
+|---|---|
+| `_annotations.jsonl` | One SRL entry per turn: `{"chat", "date", "human", "Input", "Output"}` |
+| `_triples.json` | The capsules, one per activity, with author, utterance, perspective, and the triples under `event_details` |
+| `_triples.tsv` | One row per triple: `chat`, `turn`, `speaker`, `subject_uri`, `subject`, `subject_type`, `predicate`, `object`, `object_type`, `object_uri` |
+| `_turns.json` | The conversation |
+| `_coverage.json` | Baseline only: the period, why the conversation ended, and per topic whether it became clear and what is known about it, after every human turn |
+
+The SRL and the triples are written turn by turn, so they are there even when a
+conversation is broken off. The turns are written when the conversation closes;
+in the catch-up notebook after every reply, as its chat window has no close
+step, and including the question for the human's name.
+
+In the catch-up, both the human's and the agent's turns are logged, and so are
+the roles filled directly from a short answer to a follow-up question ("yes",
+"in the kitchen"), which do not go through the extractor. A later reference to
+an activity gets the activity's label as subject, not its id. The catch-up's
+older `extraction_logs/` (annotations and capsules per turn) are still written
+as before.
+
+A session of `chat_sessions.KgChatSession` logs its triples when its
+`triple_log` is set to a `TripleFileWriter`. `catchup.py` does that for every
+conversation, and `NameFirstCatchUpSession` (the catch-up notebook) for its
+`triple_log_dir` (default `catchup_logs`; `None` turns it off).
 
 ## Tuning extraction and follow-up questions
 
@@ -270,6 +387,8 @@ intents/              *_intents.json                          │ cltl-kg-driven
 notebooks/            the notebooks and kg_chat_gui.py        │
 doc/                  slides on the KG-driven chat agent      ┘
 src/cltl/kg_chat/     kg_question_answerer.py: answers questions from the KG
+src/cltl/kg_chat/     triple_log.py: the triple logs of both variants
+src/cltl/baseline/    llm_baseline.py: the LLM baseline
 src/cltl/commons/     copied from cltl-combot main, see below
 config/               default.config (module settings), custom.config(.example)
                       (broker and tenant), logging.config
@@ -326,6 +445,11 @@ The kg-driven-chat code is copied unchanged, with these exceptions:
     proposal is rejected.
 - `intents/*.json` have `typical_fillers`. `measurement_intents.json` has more
   intents and the `patient_type` change described above.
+- Triple logs (see above): `chat_sessions.py` writes every push to its
+  `triple_log`, and `name_first_session.py` sets one up (`triple_log_dir`).
+- `notebooks/kg_chat_gui.py` stops taking input when the session says it has
+  `finished`, as the LLM baseline does.
+- `notebooks/llm_baseline_chat.ipynb` is new.
 
 The notebooks' run logs (`chat_logs/`, `intents_log/`, `kg_logs/`) were not
 copied.
